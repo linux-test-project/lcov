@@ -16,6 +16,14 @@ help:
 
 .PHONY: clean help Makefile
 
+# Do not run the Sphinx builds in parallel:  every builder invoked via "-M"
+#   shares $(BUILDDIR)/doctrees, and Sphinx rewrites those pickles in place
+#   (non-atomically).  With "make -j ... man html", one build can read a doctree
+#   the other has just truncated and die with "EOFError: Ran out of input".
+#   Serial is also cheaper:  the second build reuses the first's doctrees
+#   instead of re-parsing every source.
+.NOTPARALLEL:
+
 # Catch-all target: route all unknown targets to Sphinx using the new
 # "make mode" option.  $(O) is meant as a shortcut for $(SPHINXOPTS).
 %: Makefile
