@@ -30,9 +30,13 @@ TESTBINDIR := $(TOPDIR)bin
 IS_GIT := $(shell git -C $(TOPDIR) rev-parse 2>&1 > /dev/null ; if [ 0 -eq $$? ]; then echo 1 ; else echo 0 ; fi)
 IS_P4 = $(shell p4 have ... 2>&1 > /dev/null ; if [ 0 -eq $$? ]; then echo 1 ; else echo 0 ; fi)
 
+# --md5:  a file which is not in git - such as the xsubpp output
+#   lib/LcovUtil/LcovUtil.c - is versioned by its modify time, which differs
+#   between builds of identical content;  e.g., between the Jenkins lcovtest
+#   legs, whose data is then merged.  With --md5 it is compared by content.
 ifeq (1,$(IS_GIT))
 ANNOTATE_SCRIPT=$(SCRIPTDIR)/gitblame.pm,--verify,-b
-VERSION_SCRIPT=$(SCRIPTDIR)/gitversion.pm
+VERSION_SCRIPT=$(SCRIPTDIR)/gitversion.pm,--md5
 else
 ANNOTATE_SCRIPT=$(SCRIPTDIR)/p4annotate.pm,--verify,-b
 VERSION_SCRIPT=$(SCRIPTDIR)/P4version.pm,--local-edit,$(ROOT_DIR)
@@ -184,6 +188,19 @@ endif
 # Parallel execution support
 ifneq ($(PARALLEL),)
 OPTS += --parallel $(PARALLEL)
+endif
+# per-test timeout, in seconds
+ifneq ($(TEST_TIMEOUT),)
+OPTS += --timeout $(TEST_TIMEOUT)
+endif
+# RECORD_TIMES=file:  write the duration of each test to 'file'.
+# EXPECTED_TIMES=file:  start the tests longest first, by the durations in
+#   'file' - as written by RECORD_TIMES in a previous run.
+ifneq ($(RECORD_TIMES),)
+OPTS += --record-times $(RECORD_TIMES)
+endif
+ifneq ($(EXPECTED_TIMES),)
+OPTS += --expected-times $(EXPECTED_TIMES)
 endif
 
 # Do not pass TESTS= specified on command line to subdirectories to allow

@@ -10,6 +10,7 @@ Default execution is serial. Use -j N for parallel execution.
 """
 
 import argparse
+import json
 import os
 import sys
 import re
@@ -23,16 +24,9 @@ import subprocess
 sys.path.insert(0, str(Path(__file__).parent))
 from common import (
     timestamp, detail, marker, find_topdir, get_parallel_default,
+    BOLD, GREEN, RED, BLUE, RESET,
 )
 from test_worker import run_test_worker, TestResult
-
-
-# ANSI color codes for output
-BOLD = '\033[1m'
-GREEN = '\033[32m'
-RED = '\033[31m'
-BLUE = '\033[34m'
-RESET = '\033[0m'
 
 
 def parse_args():
@@ -71,6 +65,13 @@ def parse_args():
     parser.add_argument('--timeout', type=int, default=None,
                         help='Per-test timeout in seconds (default: 1200s if coverage, 300s otherwise)')
     
+    parser.add_argument('--record-times', dest='record_times', metavar='FILE',
+                        help='Write the duration of each test of this run to FILE (JSON)')
+
+    parser.add_argument('--expected-times', dest='expected_times', metavar='FILE',
+                        help='Start the tests longest first, by the durations in FILE'
+                             ' (as written by --record-times)')
+
     parser.add_argument('-s', '--silent', action='store_true',
                         help='Silent mode (for Makefile compatibility)')
     
@@ -127,12 +128,16 @@ class TestRunner:
         if self.args.coverage:
             self.coverage_dir.mkdir(parents=True, exist_ok=True)
         
-        # Initialize main log file
+        # Initialize main log file.  Each test's log is appended to it as soon
+        #   as the test finishes (see _append_log), in completion order, so a
+        #   long run can be followed - and what finished survives if the run is
+        #   killed.
         log_file = self.topdir / 'test.log'
         with open(log_file, 'w') as f:
             f.write(marker() + '\n')
             f.write(detail('DATE', timestamp()) + '\n')
-            f.write(detail('LCOV', '') + '\n')
+            f.write(detail('TOOL', 'runtests.py') + '\n')
+            f.write('\n')
         
         # Run testsuite_init
         self._run_init_script()
@@ -321,6 +326,7 @@ class TestRunner:
                     result = future.result()
                     with self.results_lock:
                         self.results.append(result)
+                    self._append_log(result)
                     self._print_result(result)
                 except Exception as e:
                     # Find which test failed
@@ -336,7 +342,78 @@ class TestRunner:
                     )
                     with self.results_lock:
                         self.results.append(error_result)
+                    self._append_log(error_result)
                     self._print_result(error_result)
+
+    def order_tests(self, tests: list):
+        """Order the tests longest first, by the --expected-times durations.
+
+        The executor starts the tests in list order.  In discovery order the
+        longest tests tend to be last (lcov/xs_test, lcov/parallel_*, ...) -
+        they then all run at the same time, at the end, on a fully loaded
+        machine, and are those which hit the timeout.  Starting them first
+        lets the short tests fill in around them, and shortens the run.
+
+        Tests which have no recorded time - new ones - go first:  nothing is
+        known about them, and starting a short test early costs nothing.  A
+        missing or unreadable file leaves the order unchanged:  the first run
+        after the tests are added has nothing to go by.
+        """
+        path = self.args.expected_times
+        if not path:
+            return tests
+        try:
+            with open(path) as f:
+                expected = json.load(f)['times']
+        except FileNotFoundError:
+            if not self.args.silent:
+                print(f"Info: no expected test times '{path}' - running in default order")
+            return tests
+        except Exception as e:
+            print(f"Warning: cannot read expected test times '{path}': {e}"
+                  " - running in default order")
+            return tests
+        # sorted() is stable:  equal and unknown times keep the default order
+        return sorted(tests, key=lambda t: -float(expected.get(t[0], float('inf'))))
+
+    def record_times(self):
+        """Write the duration of each test which ran, for --expected-times.
+
+        A test which was killed is recorded with the time it ran for - the
+        timeout:  less than it needs, but enough to start it early next time.
+        """
+        path = self.args.record_times
+        if not path:
+            return
+        with self.results_lock:
+            times = {r.name: round(r.duration_ms / 1000.0, 1) for r in self.results}
+            results = {r.name: r.result for r in self.results}
+        data = {'parallel': self.parallel,
+                'timeout': self.args.timeout,
+                'times': times,
+                'results': results}
+        try:
+            tmp = path + '.tmp'
+            with open(tmp, 'w') as f:
+                json.dump(data, f, indent=1, sort_keys=True)
+                f.write('\n')
+            os.replace(tmp, path)
+        except Exception as e:
+            print(f"Warning: cannot write test times '{path}': {e}")
+
+    def _append_log(self, result: TestResult):
+        """Append the log of a test which just finished to test.log."""
+        log_file = self.topdir / 'test.log'
+        with self.results_lock:
+            with open(log_file, 'a') as f:
+                if result.log_file and result.log_file.exists():
+                    f.write(result.log_file.read_text())
+                else:
+                    # the worker itself failed, so there is no per-test log
+                    f.write(marker() + '\n')
+                    f.write(detail('TESTNAME', result.name) + '\n')
+                    f.write(detail('ERROR', result.error_msg or 'no log') + '\n')
+                f.write('\n')
     
     def _print_result(self, result: TestResult):
         """Print test result (thread-safe)."""
@@ -370,26 +447,7 @@ class TestRunner:
             print(f"{name} [{color}{result.result}{RESET}]{timing}")
     
     def merge_logs(self):
-        """Merge all per-test logs into single test.log."""
-        log_file = self.topdir / 'test.log'
-        
-        # Sort results by name for consistent output order
-        sorted_results = sorted(self.results, key=lambda r: r.name)
-        
-        with open(log_file, 'w') as f:
-            # Write header
-            f.write(marker() + '\n')
-            f.write(detail('DATE', timestamp()) + '\n')
-            f.write(detail('TOOL', 'runtests.py') + '\n')
-            f.write('\n')
-            
-            # Write each test log
-            for result in sorted_results:
-                if result.log_file and result.log_file.exists():
-                    content = result.log_file.read_text()
-                    f.write(content)
-                    f.write('\n')
-        
+        """Remove the per-test logs:  each is already in test.log."""
         # Clean up per-test logs unless keeping
         if not self.args.keep_logs:
             for f in self.log_dir.glob('*.log'):
@@ -514,7 +572,9 @@ class TestRunner:
                 return 0
             
             # Run tests
+            tests = self.order_tests(tests)
             self.run_all_tests(tests)
+            self.record_times()
             
             # Merge results
             self.merge_logs()

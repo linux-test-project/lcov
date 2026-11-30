@@ -14,11 +14,16 @@ include ../../common.mak
 
 # xs7 tests the loading of the extension rather than the classes it provides,
 #   - is still a useful testcase even if we don't build XS
-# xs8 tests function related classed (FunctionAlias, FunctionEntry,
-# FunctionMap)
-TESTS := xs1.sh xs2.sh xs3.sh xs4.sh xs5.sh xs6.sh xs7.sh xs8.sh
+# xs8 and xs9 test the function related classes (FunctionAlias,
+#   FunctionEntry, FunctionMap) - split in two because under --coverage on a
+#   loaded node the one file took longer than the per-test timeout
+# xs10..xs14 are the second halves of xs1, xs3, xs4, xs5 and xs6, split off
+#   for the same reason
+TESTS := xs1.sh xs2.sh xs3.sh xs4.sh xs5.sh xs6.sh xs7.sh xs8.sh xs9.sh \
+	xs10.sh xs11.sh xs12.sh xs13.sh xs14.sh
 
 clean:
 	for t in $(TESTS) ; do ./$$t --clean ; done
 	rm -f *.log *.dat
-	rm -rf xs1.d xs2.d xs3.d xs4.d xs5.d xs6.d xs7.d xs8.d
+	rm -rf xs1.d xs2.d xs3.d xs4.d xs5.d xs6.d xs7.d xs8.d xs9.d \
+	  xs10.d xs11.d xs12.d xs13.d xs14.d
