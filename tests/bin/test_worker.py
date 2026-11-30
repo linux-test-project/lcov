@@ -5,6 +5,7 @@ Must be in a separate module for pickling with ProcessPoolExecutor.
 import os
 import sys
 import time
+import signal
 import subprocess
 from pathlib import Path
 from dataclasses import dataclass
@@ -166,36 +167,56 @@ def run_test_worker(test_name, test_path, log_dir, topdir, coverage_dir,
         pass
     
     # Run test
+    #   The test runs in its own session (process group), so a timeout can kill
+    #   everything it started:  killing only the shell would leave its lcov/genhtml
+    #   children running - competing for the CPU with the tests still in flight, on
+    #   a node which is likely already overloaded if this test timed out.
+    def write_output(out, err):
+        try:
+            with open(log_file, 'a') as f:
+                for line in (out or '').splitlines():
+                    f.write(f"  {line}\n")
+                if err:
+                    f.write(f"\n  STDERR:\n")
+                    for line in err.splitlines():
+                        f.write(f"    {line}\n")
+        except Exception:
+            pass
+
+    proc = None
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             universal_newlines=True,
             cwd=str(Path(test_path).parent),
             env=env,
-            timeout=timeout
+            start_new_session=True
         )
-        
+        out, err = proc.communicate(timeout=timeout)
+
         exit_code = proc.returncode
         result = 'pass' if exit_code == 0 else 'fail'
-        
-        # Write output to log
-        try:
-            with open(log_file, 'a') as f:
-                for line in proc.stdout.splitlines():
-                    f.write(f"  {line}\n")
-                if proc.stderr:
-                    f.write(f"\n  STDERR:\n")
-                    for line in proc.stderr.splitlines():
-                        f.write(f"    {line}\n")
-        except Exception:
-            pass
-        
+        write_output(out, err)
+
     except subprocess.TimeoutExpired:
-        result = 'fail'
+        # 'kill', not 'fail':  the summary counts and reports timeouts separately
+        result = 'kill'
         exit_code = 124
-        error_msg = f"Timeout after {timeout}s"
+        error_msg = f"Timeout after {timeout}s - killed"
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        # keep whatever the test printed before it was killed:  it shows how far
+        #   it got.  Bounded, in case a grandchild escaped the process group and
+        #   still holds the pipes open.
+        try:
+            out, err = proc.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            out, err = '', ''
+        write_output(out, err)
         try:
             with open(log_file, 'a') as f:
                 f.write(f"\n  ERROR: {error_msg}\n")

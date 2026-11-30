@@ -6,6 +6,9 @@ include ../../common.mak
 # shared inputs via setup_common.sh, so they cannot collide.
 TESTS := \
   collapse.sh \
+  collapse2.sh \
+  collapse3.sh \
+  collapse4.sh \
   format1.sh \
   format2.sh \
   format3.sh \
@@ -16,6 +19,7 @@ TESTS := \
   geninfo.sh \
   unsupported.sh \
   differential.sh \
+  differential2.sh \
   summary.sh \
   attribution.sh
 

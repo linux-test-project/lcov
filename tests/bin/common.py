@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import Optional
 
 
-# ANSI color codes (only if terminal)
-if sys.stdout.isatty():
+# ANSI color codes - only when writing to a terminal
+# Setting 'NO_COLOR' (https://no-color.org) turns them off even on a terminal.
+if sys.stdout.isatty() and not os.environ.get('NO_COLOR'):
     RED = '\033[31m'
     GREEN = '\033[32m'
     BLUE = '\033[34m'
