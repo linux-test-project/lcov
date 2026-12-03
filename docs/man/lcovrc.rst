@@ -2912,8 +2912,8 @@ which is passed one, sees names in the local convention. Run with \-\-verbose to
 be told, once per input file, that names of that kind were found and normalized.
 
 This applies to every '.info' file a run reads, including the one genhtml is
-given for \-\-baseline\-file, and to the names in the udiff which genhtml reads
-for \-\-diff\-file: the 'Git Root:' record, the '===' unchanged-file entries,
+given for \-\-baseline\-file, and to the names in the udiff files which genhtml
+reads for \-\-diff\-file: the 'Git Root:' record, the '===' unchanged-file entries,
 and the '---' and '+++' entries of each diff section.
 
 Note that the coverage data itself is portable; only the names are not.

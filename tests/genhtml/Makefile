@@ -29,7 +29,8 @@ TESTS := \
   baseonly \
   lcovrc \
   htmlgen \
-  columns
+  columns \
+  multidiff
 
 
 DISABLED := part1.sh part2.sh target.sh

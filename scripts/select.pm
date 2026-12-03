@@ -192,7 +192,7 @@ EOF
 
     my @intersect2;
     @intersect2 = intersect(['GNC', 'UNC', 'DCB', 'DUB'], \@tla)
-        unless $main::diff_filename;
+        unless @main::diff_filenames;
     lcovutil::ignorable_error($lcovutil::ERROR_USAGE,
                               "Will never see '" .
                                   join("', '", @intersect2) . "' " .

@@ -87,6 +87,7 @@ our @EXPORT_OK = qw($tool_name $tool_dir $lcov_version $lcov_url $VERSION
      $ERROR_CALLBACK $ERROR_RANGE $ERROR_UTILITY $ERROR_USAGE $ERROR_INTERNAL
      $ERROR_PARALLEL $ERROR_PARENT $ERROR_CHILD $ERROR_FORK
      $ERROR_EXCESSIVE_COUNT $ERROR_MISSING $ERROR_UNREACHABLE
+     $ERROR_REPEATED
      report_parallel_error report_exit_status check_parent_process
      report_unknown_child
 
@@ -341,6 +342,7 @@ our $ERROR_CALLBACK;             # callback produced an error
 our $ERROR_INCONSISTENT_DATA;    # something wrong with .info
 our $ERROR_UNREACHABLE;          # coverpoint hit in "unreachable" region
 our $ERROR_RANGE;                # line number out of range
+our $ERROR_REPEATED;             # file appears more than once in input
 our $ERROR_UTILITY;              # some tool failed - e.g., 'find'
 our $ERROR_USAGE;                # misusing some feature
 our $ERROR_PATH;                 # path issues
@@ -379,6 +381,7 @@ my @lcovErrs = (["annotate", \$ERROR_ANNOTATE_SCRIPT],
                 ["parent", \$ERROR_PARENT],
                 ["path", \$ERROR_PATH],
                 ["range", \$ERROR_RANGE],
+                ["repeat", \$ERROR_REPEATED],
                 ["source", \$ERROR_SOURCE],
                 ["unmapped", \$ERROR_UNMAPPED_LINE],
                 ["unreachable", \$ERROR_UNREACHABLE],
@@ -5743,7 +5746,9 @@ package SavedReport;
 #     prefix:
 #         current  data  -> 'current_'  . basename
 #         baseline data  -> 'baseline_' . basename
-#         diff file      -> (no prefix) . basename
+#         diff file      -> (no prefix) . basename  ('<N>_' . basename for
+#                           the Nth diff file which has the same basename as
+#                           an earlier one)
 #   - EXCEPTION: when the report has no baseline, the 'current_' prefix is
 #     suppressed and current data keeps its plain basename.  (There is no
 #     baseline or diff file in that case.)
@@ -5788,20 +5793,37 @@ sub saved_path
 # Writer entry point used by 'genhtml --save':  copy the current/baseline/diff
 #   inputs into the report directory using the naming contract above.
 #   Existing files are not overwritten.
+# $diff_filenames is a list of diff files (or a single name, or undef).  Two
+#   diff files which have the same basename are both kept:  the second one, and
+#   any after it, is saved as '<N>_<basename>'.
 sub save_inputs
 {
-    my ($outputDirectory, $info_filenames, $base_filenames, $diff_filename) =
+    my ($outputDirectory, $info_filenames, $base_filenames, $diff_filenames) =
         @_;
     require File::Copy;
     my $hasBaseline = ($base_filenames && scalar(@$base_filenames)) ? 1 : 0;
+    $diff_filenames = [$diff_filenames]
+        if defined($diff_filenames) && 'ARRAY' ne ref($diff_filenames);
+    my %saved;
     foreach my $d ([BASELINE, $base_filenames],
-                   [DIFF, defined($diff_filename) ? [$diff_filename] : []],
-                   [CURRENT, $info_filenames]) {
+                   [DIFF, $diff_filenames],
+                   [CURRENT, $info_filenames]
+    ) {
         my ($role, $list) = @$d;
         next unless $list;
         foreach my $from (@$list) {
             next unless defined($from);
             my $to = saved_path($outputDirectory, $role, $from, $hasBaseline);
+            if ($role eq DIFF) {
+                my $n = 1;
+                while (exists($saved{$to})) {
+                    $to =
+                        File::Spec->catfile($outputDirectory,
+                                ++$n . '_' .
+                                    saved_basename($role, $from, $hasBaseline));
+                }
+                $saved{$to} = 1;
+            }
             File::Copy::copy($from, $to) unless -f $to;
         }
     }

@@ -4949,13 +4949,14 @@ use constant {
               LINEMAP  => 0,
               FILEMAP  => 1,
               BASELINE => 2,
+              # the diff files which were read, in order
+              DIFF_FILENAME => 3,
               # keep track of line number where file entry is found in diff file
               #   - use line number in error messages.
-              DIFF_FILENAME => 3,
-              LOCATION      => 4,
-              UNCHANGED     => 5,
-              ALIASES       => 6,
-              DIFF_ROOT     => 7,
+              LOCATION  => 4,
+              UNCHANGED => 5,
+              ALIASES   => 6,
+              DIFF_ROOT => 7,
               # old_filename->new_filename, for the files the diff renames
               RENAMED => 8,
               # the names used by the 'current' coverage data, and the diff
@@ -4965,6 +4966,14 @@ use constant {
               # build directory->{source directory}:  where the soft links
               #   in each build directory point - see '_directoryAlias'
               DIRALIASES => 11,
+              # new filename->[diff file, line number]:  where the entry of
+              #   each changed or unchanged file was found - see '_merge'
+              ORIGIN => 12,
+              # relative name->{absolute name}:  the names which were made
+              #   absolute by prefixing the 'Git Root:' of their diff file - so
+              #   that a relative name in the coverage data can still be found
+              #   - see 'findName'
+              RELATIVE => 13,
 
               OLD  => 0,
               NEW  => 1,
@@ -4983,7 +4992,7 @@ sub new
     my $self = [{},          # linemap
                 {},          # filemap: new_filename->old_filename
                 {},          # baseline: filename -> baseline lineno -> text
-                undef,       # diff filename
+                [],          # diff filenames
                 [{}, {}],    # def location
                              # element 0: old filename -> line number where this
                              #             entry starts
@@ -4997,7 +5006,9 @@ sub new
                 {},          # renamed: old_filename->new_filename
                 {},          # current: the names the 'current' data uses
                 {},          # basenames: basename->[diff entry, ..]
-                {}           # directory aliases
+                {},          # directory aliases
+                {},          # origin: new_filename->[diff file, line]
+                {}           # relative name->{absolute name}
     ];
     bless $self, $class;
     return $self;
@@ -5005,8 +5016,26 @@ sub new
 
 sub load
 {
-    my ($self, $path, $info, $buildDirs) = @_;
-    $self->_read_udiff($path);
+    # $paths:  the diff files - a list, or a single name.  Each is read on its
+    #   own - its 'Git Root:' applies only to its own entries - and merged into
+    #   this one:  see '_merge'
+    my ($self, $paths, $info, $buildDirs) = @_;
+    $paths = [$paths] unless 'ARRAY' eq ref($paths);
+    foreach my $path (@$paths) {
+        lcovutil::info("Reading diff file $path\n");
+        my $part = DiffMap->new();
+        $part->_read_udiff($path);
+        $self->_merge($part);
+    }
+    if ($self->empty()) {
+        # this is probably OK - there are no differences between 'baseline' and current.
+        my $files = $self->_diff_files();
+        lcovutil::ignorable_error($lcovutil::ERROR_EMPTY,
+            "'diff' data $files contain" .
+                (1 < scalar(@$paths) ? '' : 's') .
+                " no differences (this may be OK, if there are no difference between 'baseline' and 'current').\n"
+                . "Make sure to use 'diff -u' when generating the diff file.");
+    }
 
     # the names the 'current' coverage data uses, and the diff entries indexed
     #   by basename:  'baselineSource' needs both, to decide whether a baseline
@@ -5078,8 +5107,29 @@ sub findName
         $f = $alias if defined($alias);
     }
 
-    if (File::Spec->file_name_is_absolute($f) &&
-        !exists($self->[LINEMAP]->{$f})) {
+    return $f if exists($self->[LINEMAP]->{$f});
+    if (!File::Spec->file_name_is_absolute($f)) {
+        # a relative name may be one which a diff file's 'Git Root:' made
+        #   absolute - but if that relative name appears under more than one
+        #   root, there is no way to tell which one is meant
+        my $abs = $self->[RELATIVE]->{$f};
+        if (defined($abs)) {
+            my @candidates = sort keys(%$abs);
+            return $candidates[0] if 1 == scalar(@candidates);
+            # once per name - also when it is looked up in several children:
+            #   a child's message is deferred, and the parent prints it unless
+            #   it has already said the same thing
+            my $once = 'diff:' . $f;
+            lcovutil::store_deferred_message(
+                              $lcovutil::ERROR_MISMATCH,
+                              1,
+                              $once,
+                              "relative path '$f' is ambiguous:  it matches '" .
+                                  join("', '", @candidates) .
+                                  "' in 'diff' data:  no diff applied to '$f'"
+            ) if lcovutil::warn_once($lcovutil::ERROR_MISMATCH, $once);
+        }
+    } else {
         my $p =
             $lcovutil::case_insensitive ?
             lc($self->[DIFF_ROOT]) :
@@ -5174,11 +5224,9 @@ sub recreateBaseline
     # $key is the name the diff data is filed under, which is not necessarily
     #   the baseline's own name - see 'baselineSource'
     $key = $self->findName($filename) unless defined($key);
-    my $diffs  = $self->[LINEMAP]->{$key};
-    my $lineNo = $self->[LOCATION]->[NEW]->{$key};
-    my $location =
-        $self->[DIFF_FILENAME] . (defined($lineNo) ? ":$lineNo" : '');
-    my $also = $key eq $filename ? '' : " (as '$key')";
+    my $diffs    = $self->[LINEMAP]->{$key};
+    my $location = $self->_origin($key);
+    my $also     = $key eq $filename ? '' : " (as '$key')";
     unless (defined($diffs)) {
         # the only caller - ReadBaselineSource::open - passes the name which
         #   'baselineSource' found in the diff data
@@ -5186,7 +5234,7 @@ sub recreateBaseline
         lcovutil::ignorable_error(
                        $lcovutil::ERROR_PATH,
                        "no 'diff' data for baseline file '$filename'$also in " .
-                           $self->[DIFF_FILENAME] .
+                           $self->_diff_files() .
                            ": treating the file as unchanged");
         # message ignored:  the best we can do is use the current text
         return $currentSrcLines;
@@ -5425,7 +5473,7 @@ sub type
         #mapping is identity when no diff was read
         if (defined($main::show_tla) &&
             (@main::base_filenames ||
-                $main::diff_filename)
+                @main::diff_filenames)
         ) {
             return DiffMap::EQUAL;    # categories will be "GIC", "UIC"
         } else {
@@ -5569,23 +5617,22 @@ sub check_version_match
             if ($versionMatch) {
                 lcovutil::ignorable_error(
                                $lcovutil::ERROR_INCONSISTENT_DATA,
-                               "File \"$curr\" appears in 'diff' data file '" .
-                                   $self->[DIFF_FILENAME] .
-                                   "' but 'baseline' and 'current' versions '" .
+                               "File \"$curr\" appears in 'diff' data at " .
+                                   $self->_origin($self->findName($curr)) .
+                                   " but 'baseline' and 'current' versions '" .
                                    ($curr_version ? $curr_version : '<undef>') .
                                    "' match");
             }
         } else {
             # not in 'diff':  we expect the versions to be identical
             if (!$versionMatch) {
+                my $from = $base_version ? $base_version : '<undef>';
+                my $to   = $curr_version ? $curr_version : '<undef>';
                 lcovutil::ignorable_error(
-                              $lcovutil::ERROR_INCONSISTENT_DATA,
-                              "File \"$curr\" version changed from '" .
-                                  ($base_version ? $base_version : '<undef') .
-                                  "' to '" .
-                                  ($curr_version ? $curr_version : '<undef>') .
-                                  "' but file not found in 'diff' data file '" .
-                                  $self->[DIFF_FILENAME] . "'.");
+                             $lcovutil::ERROR_INCONSISTENT_DATA,
+                             "File \"$curr\" version changed from '$from' to " .
+                                 "'$to' but file not found in 'diff' data " .
+                                 $self->_diff_files() . ".");
             }
         }
     }
@@ -5627,9 +5674,10 @@ sub check_path_consistency
     foreach my $curr ($current->files()) {
         my $b = File::Basename::basename($curr);
         if ($self->containsFile($curr)) {
-            my $alias =
-                exists($self->[ALIASES]->{$curr}) ? $self->[ALIASES]->{$curr} :
-                $curr;
+            # the diff entry this file matched - which may be filed under
+            #   another name:  an alias, or the name a 'Git Root:' made
+            #   absolute
+            my $alias = $self->findName($curr);
             $diffMap{$alias} |= 1;    # used in current
             $diffBaseMap{$b}->[1]->{$alias} = 0
                 unless exists($diffBaseMap{$b}->[1]->{$alias});
@@ -5642,9 +5690,10 @@ sub check_path_consistency
     foreach my $base ($baseline->files()) {
         my $b = File::Basename::basename($base);
         if ($self->containsFile($base)) {
-            my $alias =
-                exists($self->[ALIASES]->{$base}) ? $self->[ALIASES]->{$base} :
-                $base;
+            # the diff entry this file matched - which may be filed under
+            #   another name:  an alias, or the name a 'Git Root:' made
+            #   absolute
+            my $alias = $self->findName($base);
             $diffMap{$alias} |= 2;    # used in baseline
             $diffBaseMap{$b}->[1]->{$alias} = 0
                 unless exists($diffBaseMap{$b}->[1]->{$alias});
@@ -5780,7 +5829,7 @@ sub _read_udiff
         die("cannot read udiff file $diff_file!\n");
     }
 
-    $self->[DIFF_FILENAME] = $diff_file;
+    push(@{$self->[DIFF_FILENAME]}, $diff_file);
 
     my $diffFile = InOutFile->in($diff_file);
     my $diffHdl  = $diffFile->hdl();
@@ -5795,6 +5844,8 @@ sub _read_udiff
     # Parse diff file line by line
     my $verbose         = 0;
     my $skipCurrentFile = 0;
+    my $root;       # this file's 'Git Root:' - if it is an absolute path
+    my $old_rel;    # relative name of the old file, if $root made it absolute
     while (<$diffHdl>) {
         chomp($_);
         s/\r//g;
@@ -5810,11 +5861,15 @@ sub _read_udiff
             /^Git Root: (.+)$/ && do {
                 # save match:  'check_path_separator' matches further
                 #   regexps and overwrites $1
-                my $root = $1;
-                $root =
-                    lcovutil::check_path_separator($root, $diff_file, $.,
-                                                   'diff');
-                $self->[DIFF_ROOT] = ReadCurrentSource::resolve_path($root, 1);
+                my $r = $1;
+                $r = lcovutil::check_path_separator($r, $diff_file, $., 'diff');
+                $r = ReadCurrentSource::resolve_path($r, 1);
+                # the root applies to the entries of this diff file only:
+                #   their relative names are relative to it, and are filed
+                #   under the absolute name - so that the diff files of
+                #   several repositories can be used together.  A relative
+                #   root says nothing about where the files are.
+                $root = File::Spec->file_name_is_absolute($r) ? $r : undef;
                 last;
             };
 
@@ -5829,100 +5884,75 @@ sub _read_udiff
                     push(@{$self->[LINEMAP]->{$filename}}, $chunk);
                     undef $filename;
                 }
-                my $file = $1;
-                # a name written on the other platform is put into this
-                #   platform's terms first:  everything below - the directory
-                #   stripping, '--substitute', and the comparison against the
-                #   names in the coverage data - works in host-style paths
-                $file =
-                    lcovutil::check_path_separator($file, $diff_file, $.,
-                                                   'diff');
-                $file = lcovutil::strip_directories($file, $main::strip);
-                my $key = ReadCurrentSource::resolve_path($file, 1);
+                my ($file, $key, $rel) = _diffName($1, $diff_file, $root);
                 # skip diff data for excluded files - but skip quietly
                 $skipCurrentFile = TraceFile::skipCurrentFile($key, 'diff');
                 last if $skipCurrentFile;
 
-                $key = lc($key) if $lcovutil::case_insensitive;
-                if (exists($self->[UNCHANGED]->{$key})) {
-                    # unchanged entry flag value should be 1
-                    die("$diff_file:$.:  $key already in linemap - marked unchanged"
-                            . ($file eq $key ? '' : " (substituted '$file')"))
-                        unless $self->[UNCHANGED]->{$key};
-                    lcovutil::ignorable_error($lcovutil::ERROR_FORMAT,
-                        "$diff_file:$.:  duplicate 'unchanged' entry for $key\n"
-                    );
-                    last;
-                }
+                $key     = lc($key) if $lcovutil::case_insensitive;
                 $verbose = (defined($main::verboseScopeRegexp) &&
                             $key =~ m/$main::verboseScopeRegexp/);
                 print("  $key: unchanged\n") if $verbose;
-                if (exists($self->[LINEMAP]->{$key})) {
-                    # LCOV_UNREACHABLE_START
-                    lcovutil::ignorable_error($lcovutil::ERROR_INTERNAL,
-                        "$diff_file:$.:  $key 'unchanged' entry found but diff records exist"
-                            . ($file eq $key ? '' : " (substituted '$file')"));
-                    # message ignored - delete the diff records
-                    delete($self->[LINEMAP]->{$key});
-                    # LCOV_UNREACHABLE_STOP
-                }
+                $self->_repeated($key, [$diff_file, $.]);
+                $self->_noteRelative($rel, $key);
                 $self->[UNCHANGED]->{$key} = 1;
+                $self->[ORIGIN]->{$key}    = [$diff_file, $.];
+                last;
+            };
+
+            # Filename of old file:
+            # --- <filename>
+            #   the start of the next entry - so the end of a skipped one
+            /^--- (.+)$/ && do {
+                if ($filename && !$skipCurrentFile) {
+                    die("not case insensitive")
+                        unless !$lcovutil::case_insensitive ||
+                        ($filename eq lc($filename));
+                    push(@{$self->[LINEMAP]->{$filename}}, $chunk);
+                }
+                undef $filename;
+                $skipCurrentFile = 0;
+                (undef, $file_old, $old_rel) = _diffName($1, $diff_file, $root);
+                $file_old = lc($file_old) if $lcovutil::case_insensitive;
+                $self->[LOCATION]->[OLD]->{$file_old} = $.;
                 last;
             };
 
             next if $skipCurrentFile;
 
-            # Filename of old file:
-            # --- <filename>
-            /^--- (.+)$/ && do {
-                if ($filename) {
-                    die("not case insensitive")
-                        unless !$lcovutil::case_insensitive ||
-                        ($filename eq lc($filename));
-                    push(@{$self->[LINEMAP]->{$filename}}, $chunk);
-                    undef $filename;
-                }
-                $file_old = $1;
-                $file_old =
-                    lcovutil::check_path_separator($file_old, $diff_file, $.,
-                                                   'diff');
-                $file_old =
-                    lcovutil::strip_directories($file_old, $main::strip);
-                $file_old = ReadCurrentSource::resolve_path($file_old, 1);
-                $file_old = lc($file_old) if $lcovutil::case_insensitive;
-                $self->[LOCATION]->[OLD]->{$file_old} = $.;
-                last;
-            };
             # Filename of new file:
             # +++ <filename>
             /^\+\+\+ (.+)$/ && do {
                 # Add last file to resulting hash
-                $file_new = $1;
-                $file_new =
-                    lcovutil::check_path_separator($file_new, $diff_file, $.,
-                                                   'diff');
-                $file_new =
-                    lcovutil::strip_directories($file_new, $main::strip);
-                my $key = ReadCurrentSource::resolve_path($file_new, 1);
-                $key = lc($key)
-                    if $lcovutil::case_insensitive;
+                my ($key, $rel);
+                ($file_new, $key, $rel) = _diffName($1, $diff_file, $root);
                 my $notNull = $file_new ne $lcovutil::devnull;
-                $filename = $notNull ? $key : undef;
-
-                if ($filename) {
-                    if (exists($self->[UNCHANGED]->{$key})) {
-                        # LCOV_UNREACHABLE_START
-                        lcovutil::ignorable_error(
-                            $lcovutil::ERROR_INTERNAL,
-                            "$diff_file:$.: $filename marked unchanged but diff record found"
-                                .
-                                ($file_new eq $key ? '' :
-                                     " (substituted '$file_new')"));
-                        # OK - error ignored...remove the 'unchanged' marker
-                        delete($self->[UNCHANGED]->{$key});
-                        # LCOV_UNREACHABLE_STOP
+                if ($notNull) {
+                    # skip diff data for excluded files - but skip quietly
+                    if (TraceFile::skipCurrentFile($key, 'diff')) {
+                        $skipCurrentFile = 1;
+                        last;
                     }
+                    $key = lc($key)
+                        if $lcovutil::case_insensitive;
+                    # a second entry for the same file - in this diff file:
+                    #   the '---' line has just recorded where the old name of
+                    #   this one is, which forgetting the first must not undo
+                    my $oldLine =
+                        defined($file_old) ?
+                        $self->[LOCATION]->[OLD]->{$file_old} :
+                        undef;
+                    if ($self->_repeated($key, [$diff_file, $.]) &&
+                        defined($oldLine)) {
+                        $self->[LOCATION]->[OLD]->{$file_old} = $oldLine;
+                    }
+                    $self->_noteRelative($rel, $key);
+                    $self->_noteRelative($old_rel, $file_old);
                     $self->[LINEMAP]->{$key} = [];
+                    $filename = $key;
+                } else {
+                    # a deleted file
+                    $self->_noteRelative($old_rel, $file_old);
                 }
                 $verbose = (defined($main::verboseScopeRegexp) &&
                             $key =~ m/$main::verboseScopeRegexp/);
@@ -5940,6 +5970,7 @@ sub _read_udiff
                     # keep track of location where this file was found
                     $self->[LOCATION]->[NEW]->{$key} =
                         $.;    # record original name too.. $file_new
+                    $self->[ORIGIN]->{$key} = [$diff_file, $.];
                 }
                 # new file - chunk starts here
                 $chunk = _newChunk(EQUAL, 1, 1);
@@ -6083,14 +6114,122 @@ sub _read_udiff
 
     # (the default root is applied by the constructor:  it is needed whether a
     #   diff was read or not)
-
-    if ($self->empty()) {
-        # this is probably OK - there are no differences between 'baseline' and current.
-        lcovutil::ignorable_error($lcovutil::ERROR_EMPTY,
-            "'diff' data file $diff_file contains no differences (this may be OK, if there are no difference between 'baseline' and 'current').\n"
-                . "Make sure to use 'diff -u' when generating the diff file.");
-    }
+    # (an empty diff is reported by 'load':  the other diff files may not be)
     return $self;
+}
+
+sub _diffName
+{
+    # a file name, as written in a diff entry:  return the name, the key to
+    #   file the entry under, and - if the key is the name made absolute by
+    #   prefixing the 'Git Root:' of the diff file - the relative name
+    my ($file, $diff_file, $root) = @_;
+    # a name written on the other platform is put into this platform's terms
+    #   first:  everything below - the directory stripping, '--substitute', and
+    #   the comparison against the names in the coverage data - works in
+    #   host-style paths
+    $file = lcovutil::check_path_separator($file, $diff_file, $., 'diff');
+    $file = lcovutil::strip_directories($file, $main::strip);
+    if (defined($root)) {
+        my $s = lcovutil::subst_file_name($file);
+        if (!File::Spec->file_name_is_absolute($s)) {
+            # don't apply the substitutions again
+            my $key =
+                ReadCurrentSource::resolve_path(File::Spec->catfile($root, $s),
+                                                0);
+            return ($file, $key, $lcovutil::case_insensitive ? lc($s) : $s);
+        }
+    }
+    return ($file, ReadCurrentSource::resolve_path($file, 1), undef);
+}
+
+sub _noteRelative
+{
+    my ($self, $rel, $key) = @_;
+    $self->[RELATIVE]->{$rel}->{$key} = 1 if defined($rel);
+}
+
+sub _diff_files
+{
+    # for messages:  the diff file(s) which were read
+    my $self  = shift;
+    my $files = $self->[DIFF_FILENAME];
+    return (1 == scalar(@$files) ? 'file ' : 'files ') . join(', ', @$files);
+}
+
+sub _origin
+{
+    # for messages:  where the entry of $key was found
+    my ($self, $key) = @_;
+    my $o = $self->[ORIGIN]->{$key};
+    return defined($o) ? join(':', @$o) : $self->_diff_files();
+}
+
+sub _repeated
+{
+    # $key has an entry already:  report it - this one is at $where
+    #   ([diff file, line]) - and, if the error is ignored, forget the earlier
+    #   one:  the last entry wins.  Return 1 if there was an earlier entry.
+    my ($self, $key, $where) = @_;
+    my $prev = $self->[ORIGIN]->{$key};
+    return 0 unless defined($prev);
+    lcovutil::ignorable_error(
+            $lcovutil::ERROR_REPEATED,
+            "$where->[0]:$where->[1]: source file $key first appears in file " .
+                "$prev->[0] at $prev->[1]");
+    # error ignored:  keep the last one
+    $self->_forget($key);
+    return 1;
+}
+
+sub _forget
+{
+    # remove the entry of (new) file $key
+    my ($self, $key) = @_;
+    my $old = delete($self->[FILEMAP]->{$key});
+    delete($self->[LINEMAP]->{$key});
+    delete($self->[UNCHANGED]->{$key});
+    delete($self->[ORIGIN]->{$key});
+    delete($self->[LOCATION]->[NEW]->{$key});
+    if (defined($old)) {
+        delete($self->[BASELINE]->{$old});
+        delete($self->[LOCATION]->[OLD]->{$old});
+        delete($self->[RENAMED]->{$old})
+            if (exists($self->[RENAMED]->{$old}) &&
+                $self->[RENAMED]->{$old} eq $key);
+    }
+}
+
+sub _merge
+{
+    # add the entries of $part - read from one diff file - to this one.  A
+    #   file which both have an entry for is reported, and - if the error is
+    #   ignored - the entry of $part wins.
+    my ($self, $part) = @_;
+    push(@{$self->[DIFF_FILENAME]}, @{$part->[DIFF_FILENAME]});
+    my $origin = $part->[ORIGIN];
+    foreach my $key (sort { $origin->{$a}->[1] <=> $origin->{$b}->[1] }
+                     keys(%$origin)
+    ) {
+        $self->_repeated($key, $origin->{$key});
+    }
+    foreach my $slot (LINEMAP, FILEMAP, BASELINE, UNCHANGED, RENAMED, ORIGIN) {
+        my $to = $self->[$slot];
+        while (my ($k, $v) = each(%{$part->[$slot]})) {
+            $to->{$k} = $v;
+        }
+    }
+    foreach my $which (OLD, NEW) {
+        my $to = $self->[LOCATION]->[$which];
+        while (my ($k, $v) = each(%{$part->[LOCATION]->[$which]})) {
+            $to->{$k} = $v;
+        }
+    }
+    while (my ($rel, $abs) = each(%{$part->[RELATIVE]})) {
+        foreach my $k (keys(%$abs)) {
+            $self->[RELATIVE]->{$rel}->{$k} = 1;
+        }
+    }
 }
 
 package InInterestingRegion;
@@ -9205,7 +9344,7 @@ our @base_filenames;      # Optional: names of files containing baseline data
 our $age_basefile;        # how old is the baseline data file?
 our $baseline_title;      # Optional name of baseline - written to page headers
 our $baseline_date;       # Optional date that baseline was created
-our $diff_filename;       # Optional name of file containing baseline data
+our @diff_filenames;      # Optional: udiff files describing source changes
 our $strip;               # If set, strip leading directories when applying diff
 our $desc_filename;       # Name of file containing test descriptions
 our $css_filename;        # Optional name of external stylesheet file to use
@@ -9411,7 +9550,7 @@ my %genhtml_options = (
                      "baseline-title=s"     => \$baseline_title,
                      "baseline-date=s"      => \$baseline_date,
                      "current-date=s"       => \$current_date,
-                     "diff-file=s"          => \$diff_filename,
+                     "diff-file=s"          => \@diff_filenames,
                      "annotate-script=s"    => \@SourceFile::annotateScript,
                      "select-script=s"   => \@SummaryInfo::selectCallbackScript,
                      "simplify-script=s" => \@simplifyFunctionScript,
@@ -9465,9 +9604,14 @@ if (!lcovutil::parseOptions(\%genhtml_rc_opts, \%genhtml_options,
     exit(1);
 }
 
+# '--diff-file' may be repeated, and each may be a list:  'a.udiff,b.udiff'
+@diff_filenames = split($lcovutil::split_pattern,
+                        join($lcovutil::split_char, @diff_filenames))
+    if @diff_filenames;
+
 # Translate windows paths, if necessary
 lcovutil::posix_paths(\$desc_filename, \$css_filename,
-                      \$diff_filename, \$serialize,
+                      \@diff_filenames, \$serialize,
                       \$html_prolog_file, \$html_epilog_file);
 
 $merge_function_aliases = 1
@@ -9556,10 +9700,10 @@ die(
     if ($flat && $hierarchical);
 
 $show_tla = 1
-    if (@base_filenames || defined($diff_filename));
+    if (@base_filenames || @diff_filenames);
 if ($show_tla &&
     (0 == scalar(@base_filenames) &&
-        !defined($diff_filename))
+        !@diff_filenames)
 ) {
     # no baseline - so not a differential report.
     #  modify some settings to generate corresponding RTL code.
@@ -9626,7 +9770,7 @@ if ($suppress_alias_groups && !$show_callgraph_summary) {
     # error ignored - suppress the 'summary blocks' and show the alias groups
     $suppress_alias_groups = 0;
 }
-if (0 != (defined($diff_filename) ^ (0 != scalar(@base_filenames)))) {
+if (0 != ((0 != scalar(@diff_filenames)) ^ (0 != scalar(@base_filenames)))) {
     if (@base_filenames) {
         lcovutil::ignorable_warning($lcovutil::ERROR_USAGE,
             "Specified --baseline-file without --diff-file: assuming no source differences.  Hope that is OK.\n"
@@ -9645,7 +9789,7 @@ if (defined($header_title)) {
 } else {
     # use the default title bar.
     $title =~ s/ differential//   # not a differential report, if no baseline...
-        unless defined($diff_filename) || 0 != scalar(@base_filenames);
+        unless @diff_filenames || 0 != scalar(@base_filenames);
 }
 push(@fileview_prefixes, "-date")
     if ($show_dateBins);
@@ -9841,7 +9985,7 @@ if ($save && $output_directory)
      #   the layout (directory + naming) is defined once in SavedReport so that
      #   html2lcov reads back exactly what we write here.
     SavedReport::save_inputs($output_directory, \@info_filenames,
-                             \@base_filenames, $diff_filename);
+                             \@base_filenames, \@diff_filenames);
 }
 
 # save command line in output directory - useful for later debugging:
@@ -9950,8 +10094,9 @@ OPERATION
                                     source code and coverage data
       --resolve-script SCRIPT       Call script to find source file from path
       --(no-)checksum               Compare (ignore) source line checksum
-      --diff-file UDIFF             Unified diff file UDIFF describes source
+      --diff-file UDIFF[,UDIFF..]   Unified diff file(s) UDIFF describe source
                                     code changes between baseline and current
+                                    (may be specified more than once)
       --new-file-as-baseline        Classify new files as baseline data
       --elide-path-mismatch         Identify matching files if their basename
                                     matches even though dirname does not
@@ -10106,10 +10251,9 @@ sub gen_html()
 
     # Read and apply diff data if specified - need this before we
     #  try to read and process the baseline..
-    if ($diff_filename) {
+    if (@diff_filenames) {
         $now = Time::HiRes::gettimeofday();
-        info("Reading diff file $diff_filename\n");
-        $diff_data->load($diff_filename, $current_data,
+        $diff_data->load(\@diff_filenames, $current_data,
                          \@lcovutil::build_directory);
         $then = Time::HiRes::gettimeofday();
         $lcovutil::profileData{parse_diff} = $then - $now;
@@ -10133,12 +10277,12 @@ sub gen_html()
         }
         $then = Time::HiRes::gettimeofday();
         $lcovutil::profileData{parse_baseline} = $then - $now;
-    } elsif (defined($diff_filename)) {
+    } elsif (@diff_filenames) {
         # no data..
         $base_data = TraceFile->new();
     }
 
-    if ($diff_filename) {
+    if (@diff_filenames) {
         # check for files which appear in the udiff but which don't appear
         # in either the current or baseline trace data.  Those may be
         # mapping issues - different pathname in .info file vs udiff
@@ -10965,7 +11109,7 @@ sub process_file($$$$$)
     my $trunc_name = apply_prefix($filename, @dir_prefix);
     info("Processing file $trunc_name"
              .
-             (($main::diff_filename && $diff_data->containsFile($filename)) ?
+             ((@main::diff_filenames && $diff_data->containsFile($filename)) ?
                   ' (source code changed)' :
                   ''));
 
