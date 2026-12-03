@@ -69,6 +69,12 @@ can be extracted from the report, and then used as the ``genhtml``
 Another common case is when some or all of the source code is generated
 and not under revision control - but the user wants to verify that
 it is properly tested after configuration and/or generator changes.
+(See the ``--diff-file`` section in :manpage:`genhtml(1)`.)
+The most common such case is a project which includes both revision-controlled
+and generated code - for example, the LLVM toolchain including
+tablegen-generate code;
+it is very likely that developers want to ensure that architecture-specific
+generated code is thoroughly tested.
 
 
 OPTIONS

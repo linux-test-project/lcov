@@ -17,6 +17,9 @@ set +x
 #   8.  --profile produces JSON; the JSON is consumable by spreadsheet.py.
 #   9.  the udiff is valid 'diff -u' and is consumed by 'genhtml --diff';
 #       udiff goes to stdout when -o is omitted.
+#   10b. --include/--exclude are applied before a page is scraped:  the
+#       excluded page is not in the profile's 'source' (scrape) timings, and an
+#       --include matching nothing is not 'no source recovered'.
 #   10. multiple --source-directory roots resolve by relative path; --exclude
 #       affects file selection.
 #   11. shared writer/reader contract: genhtml --save with a baseline writes
@@ -473,7 +476,7 @@ grep -q '0 changed' out7.rpt ||
 #-----------------------------------------------------------------------
 # split the current sources across two roots; a.c under src2, b.c under more
 $COVER $HTML2LCOV_TOOL rpt --source-directory src2 --source-directory more \
-    -o out10 --exclude '*/sub/b.c' --ignore empty,unused 2>&1 |
+    -o out10 --exclude '*/sub/b.c' --profile --ignore empty,unused 2>&1 |
     tee html2lcov10.log
 if [ 0 != ${PIPESTATUS[0]} ] ; then
     fail "html2lcov multi-source run failed"
@@ -483,6 +486,34 @@ if grep -qE '(^|/)b\.c' out10.rpt ; then
     fail "--exclude did not drop b.c"
     cat out10.rpt
 fi
+
+#-----------------------------------------------------------------------
+# 10b. --include/--exclude select the pages before any is scraped
+#-----------------------------------------------------------------------
+# the excluded b.c page was never scraped:  it has no 'source' (scrape) time,
+#   and is not counted in the work that was divided up ('nFiles')
+python3 - out10.json <<'PYEOF' || fail "--exclude: excluded page was scraped"
+import json, sys
+d = json.load(open(sys.argv[1]))
+src = d.get('source', {})
+assert not any(k.endswith('/b.c') for k in src), sorted(src)
+assert any(k.endswith('/a.c') for k in src), sorted(src)
+assert d['nFiles'] == 2, d['nFiles']
+PYEOF
+# an --include which selects none of the report's files:  no page is
+#   scraped, so the error is that nothing matched - not that the report has
+#   no source
+$COVER $HTML2LCOV_TOOL rpt --source-directory src -o out10b \
+    --include '*/no_such_file.c' --ignore empty,unused,source 2>&1 |
+    tee html2lcov10b.log
+if [ 0 != ${PIPESTATUS[0]} ] ; then
+    fail "html2lcov --include (nothing selected) run failed"
+fi
+if grep -q 'no source recovered' html2lcov10b.log ; then
+    fail "--include selecting nothing reported 'no source recovered'"
+fi
+grep -q 'no file under --source-directory matches' html2lcov10b.log ||
+    fail "--include selecting nothing:  missing 'no file ... matches' error"
 
 #-----------------------------------------------------------------------
 # 11. shared writer/reader contract with a baseline (current_/baseline_)

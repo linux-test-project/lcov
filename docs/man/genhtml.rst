@@ -56,7 +56,7 @@ SYNOPSIS
         [ --baseline-title title ]
         [ --baseline-date date ]
         [ --current-date date ]
-        [ --diff-file diff-file ]
+        [ --diff-file diff-file[,diff-file...] ]
         [ --annotate-script script ]
         [ --context-script script ]
         [ --criteria-script script ]
@@ -965,9 +965,49 @@ for details.
    data. If this argument is not specified, the default is to use the creation
    time of the current *tracefile*.
 
-``--diff-file`` *diff-file*
+``--diff-file`` *diff-file[,diff-file...]*
    Use the *diff-file* as the definition for source file changes between the
    sample points for *baseline-file-pattern* and *tracefile(s)*.
+
+   More than one *diff-file* may be specified - either by using the option more
+   than once, or as a list separated by the *split_char* character (see
+   :manpage:`lcovrc(5)`; default ','), or both. All of them are read and
+   merged into a single set of source file changes. This is useful when the
+   report spans more than one repository: for example, components which live
+   in different git repositories, or a mix of git and Perforce data - each
+   repository is described by its own diff file, or when the project contains
+   both tracked and untracked files and you are using ``html2lcov`` to
+   identify differences in untracked files (see :manpage:`html2lcov(1)`).
+
+   - A source file should appear in only one entry, in only one *diff-file*.
+     If it appears more than once - in the same *diff-file* or in different
+     ones - then an error of type *repeat* is reported (see
+     ``--ignore-errors``, below). If the error is ignored, the last entry
+     wins: the earlier entries for that file are discarded.
+
+     Files which are excluded (see the ``--include`` and ``--exclude``
+     options) are not checked: their entries are ignored, however often the
+     file appears.
+
+   - A ``Git Root: path`` record in a *diff-file* applies to the entries in
+     that file only. If *path* is absolute, then a relative file name in an
+     entry of that file is relative to *path*: the entry is filed under its
+     absolute name (*path/name*, after ``--strip`` and ``--substitute`` have
+     been applied to *name*). Thus the same relative name in diff files of two
+     different repositories names two different files - and is not a
+     repetition. Absolute names - as written by the ``gitdiff`` and
+     ``p4udiff`` sample scripts - are used as they are.
+
+     A relative source file name in the coverage data is matched against the
+     entry whose root makes it absolute. If the relative name appears under
+     more than one root, then it is ambiguous: an error of type *mismatch* is
+     reported, and no diff is applied to that file.
+
+     The entries of a *diff-file* which has no ``Git Root:`` record, or whose
+     root is relative, are filed under the names as written.
+
+   - An *empty* error is reported only if none of the *diff-files* contains
+     any differences.
 
    Note:
 
@@ -3208,7 +3248,7 @@ for details.
       upcoming release - so you should change your scripts now.
 
    empty:
-      The patch file specified by the ``--diff-file`` argument does not contain
+      The patch file(s) specified by the ``--diff-file`` argument do not contain
       any differences. This may be OK if there were no source code changes
       between 'baseline' and 'current' (*e.g.*, the only change was to modify a
       Makefile) - or may indicate an unsupported file format.
@@ -3331,7 +3371,8 @@ for details.
    mismatch:
       Incorrect or inconsistent information found in coverage data and/or source
       code - for example, the source code contains overlapping exclusion
-      directives.
+      directives, or a relative source file name which matches entries under
+      the ``Git Root:`` of more than one ``--diff-file`` file.
 
    missing:
       remove all coverpoints associated with source files which are not found or
@@ -3380,6 +3421,13 @@ for details.
       Coverage data refers to a line number which is larger than the number of
       lines in the source file. This can be caused by a version mismatch or by
       an issue in the *gcov* data.
+
+   repeat:
+      A source file appears in more than one entry of the ``--diff-file`` data -
+      either more than once in the same diff file, or in more than one diff
+      file. The message names the place of the repeated entry and of the first
+      one. If the error is ignored, the last entry is used and the earlier ones
+      are discarded.
 
    source:
       The source code file for a data set could not be found.
@@ -3631,8 +3679,9 @@ for details.
    *e.g.*, for debugging. By default, these files are deleted.
 
 ``--save``
-   Copy *unified-diff-file, baseline_trace_files,* and *tracefile(s)* to
-   output-directory.
+   Copy *unified-diff-file(s), baseline_trace_files,* and *tracefile(s)* to
+   output-directory. If two diff files have the same basename, the second is
+   saved as *2_basename*, the third as *3_basename*, and so on.
 
    Keeping copies of the input data files may help to debug any issues or to
    regenerate report files later.

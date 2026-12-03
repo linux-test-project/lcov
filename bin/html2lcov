@@ -543,8 +543,6 @@ sub process_report_files
             defined($root) ? File::Spec->abs2rel($srcPath, $root) : $srcPath;
         my $rec = {srcPath => $srcPath, rel => $rel};
         push(@records, $rec);
-        # honour --exclude/--include/--substitute selection
-        next if TraceFile::skipCurrentFile(lcovutil::subst_file_name($srcPath));
 
         # --current-file whitelist gate:  a report file that is not named in any
         #   --current-file 'SF:' record is not part of the current source set, so
@@ -706,7 +704,13 @@ sub partition_files
     return \@chunks;
 }
 
-my @sortedFiles = sort keys %reportPage;
+# apply --exclude/--include/--substitute selection here, before the work is
+#   allocated to workers:  a file which is not selected is not processed
+#   scraped nor counted in the chunk balance, and the pattern use counts (the
+#   'unused pattern' check) record what really happened
+my @sortedFiles =
+    grep({ !TraceFile::skipCurrentFile(lcovutil::subst_file_name($_)) }
+         sort keys %reportPage);
 my %pageSize;    # source path -> bytes of the page it is scraped out of
 foreach my $f (@sortedFiles) {
     $pageSize{$f} = (stat($reportPage{$f}))[7] || 0;
@@ -906,7 +910,9 @@ if ($have_current) {
     }
 }
 
-if (0 == $matched && !$recovered) {
+# 'no source recovered' is true only if --include/--exclude didn't remove
+#   all the files from the report.
+if (0 == $matched && !$recovered && (@sortedFiles || !%reportPage)) {
     lcovutil::ignorable_error($lcovutil::ERROR_SOURCE,
                               "no source recovered from HTML report");
 }
