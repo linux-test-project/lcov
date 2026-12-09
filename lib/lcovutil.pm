@@ -5132,6 +5132,24 @@ sub is_filter_enabled
             defined($lcovutil::excludeCoverpointCallback));
 }
 
+sub is_source_filter_enabled
+{
+    # true if some enabled filter reads the text of the source file - rather
+    #   than only the coverage data or the function names.  See
+    #   'TraceFile::language':  check the first line of files which don't
+    #   have an extension we recognize
+    return 1 if @lcovutil::omit_line_patterns;
+    foreach my $f ($FILTER_EXCLUDE_REGION, $FILTER_EXCLUDE_BRANCH,
+                   $FILTER_EXCLUDE_CALLGRAPH, $FILTER_LINE_RANGE,
+                   $FILTER_BLANK_LINE, $FILTER_LINE_CLOSE_BRACE,
+                   $FILTER_BRANCH_NO_COND, $FILTER_INITIALIZER_LIST,
+                   $FILTER_DIRECTIVE, $FILTER_TRIVIAL_FUNCTION
+    ) {
+        return 1 if defined($cov_filter[$f]);
+    }
+    return 0;
+}
+
 sub init_filters
 {
     # initialize filter index numbers and mark that all filters are disabled.
@@ -5197,6 +5215,9 @@ sub parse_cov_filters(@)
         $lcovutil::COVERAGE_FILTERS{'omit_lines'} =
             $lcovutil::FILTER_OMIT_PATTERNS;
     }
+    # look up the language of a file with an unknown extension only if a
+    #   source-based filter is enabled
+    %TraceFile::languageCache = ();
 }
 
 sub summarize_cov_filters
@@ -5278,6 +5299,9 @@ sub reenable_cov_filters
     }
     @lcovutil::omit_line_patterns        = @{$data->[1]};
     @lcovutil::exclude_function_patterns = @{$data->[2]};
+    # clear cache in case we did not look up the language of this source file
+    #   because filters were disabled.
+    %TraceFile::languageCache = ();
 }
 
 sub filterStringsAndComments
@@ -17218,11 +17242,15 @@ sub dropUnmeasurableCallgraph
 }
 
 # file name -> the flags of its languages;  cleared when an extension list
-#   changes - see 'lcovutil::set_extensions'
+#   or the set of filters changes - see 'lcovutil::set_extensions' and
+#   'lcovutil::parse_cov_filters'
 our %languageCache;
 
 # The languages of file 'filename':  the OR of the 'lcovutil::IS_*' flags of
-#   each language whose extension list holds the file's extension
+#   each language whose extension list holds the file's extension.
+# A file whose extension doesn't match or which has no extension is Perl or
+#   Python if its '#!' line calls that interpreter.  This costs a file read,
+#   so do it only if some filter will read the source.
 sub language
 {
     my $filename = shift;
@@ -17237,7 +17265,42 @@ sub language
             if ($lcovutil::case_insensitive ? $ext =~ /\.($extensions)$/i :
                 $ext =~ /\.($extensions)$/);
     }
+    $flags = _interpreterLanguage($filename)
+        if (0 == $flags && lcovutil::is_source_filter_enabled());
     return $languageCache{$filename} = $flags;
+}
+
+# The language found in the '#!' line of 'filename':  'IS_PERL' for
+#   '#!/usr/bin/perl', '#!/usr/bin/env perl', '#!/.../perl5.26 -w' and the
+#   like, 'IS_PYTHON' for 'python', 'python3', ... - and 0 for any other
+#   interpreter, a file without a '#!' line, or an unreadable file (see
+#   'ReadCurrentSource::_load')
+sub _interpreterLanguage
+{
+    my $filename = shift;
+    my $path     = ReadCurrentSource::resolve_path($filename);
+    my $fh;
+    # a name which isn't found is returned unchanged
+    return 0 unless (-f $path && open($fh, '<', $path));
+    # the line is short:  a bounded read, in case the file is not text
+    my $head = '';
+    my $got  = read($fh, $head, 256);
+    CORE::close($fh);
+    return 0
+        unless ($got &&
+                $head =~ /^#!\s*(\S+)[ \t]*([^\r\n]*)/);
+    my ($interpreter, $args) = ($1, $2);
+    $interpreter =~ s|.*/||;
+    if ('env' eq $interpreter) {
+        # 'env [-S] [NAME=VALUE]... program [args]':  the program is the first
+        #   word which is neither an option nor an assignment
+        ($interpreter) = grep({ !/^-/ && !/=/ } split(' ', $args));
+        return 0 unless defined($interpreter);
+        $interpreter =~ s|.*/||;
+    }
+    return lcovutil::IS_PERL if $interpreter   =~ /^perl[\d.]*$/;
+    return lcovutil::IS_PYTHON if $interpreter =~ /^python[\d.]*$/;
+    return 0;
 }
 
 # Is file 'filename' in any of the languages 'flags' - an OR of 'lcovutil::IS_*'
