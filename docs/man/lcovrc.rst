@@ -718,6 +718,17 @@ This parameter must be set from the lcovrc file or via the *\-\-rc name=value*
 command line option; note that you may need to protect the value from shell
 expansion in the latter case.
 
+A file whose extension is not in any of the *\*\_file\_extensions* lists - a
+script such as *bin/genhtml*, for example - is assumed to be Perl code if its
+first line is a *#!* line which calls *perl* (*#!/usr/bin/perl*,
+*#!/usr/bin/env perl*, *#!/usr/bin/perl5.26 -w*, ...), and Python code if it
+calls *python* (*python3*, ...).  The file is read so that the first line
+can be checked only when a
+filter which reads the source is enabled - *\-\-filter region*,
+*branch\_region*, *callgraph\_region*, *branch*, *blank*, *brace*, *line*,
+*range*, *initializer*, *directive*, *trivial*, or *\-\-omit\-lines* - so
+that exclusion markers in such a script are honored.
+
 ``filter_lookahead`` = *integer*
 --------------------------------
 
