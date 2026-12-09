@@ -1,10 +1,10 @@
 # ============================================================================
 # setup_common.sh -- shared setup for the split 'errs' msgtest tests.
 #
-# The original monolithic msgtest.sh was split into msgtest1.sh .. msgtest4.sh
+# The original monolithic msgtest.sh was split into msgtest1.sh .. msgtest5.sh
 # so its ~100 tool invocations (dominated by genhtml report runs, including the
 # 14-run scriptErr loop, the 10-run expect loop and the 16-run rcErr loop) can
-# run as four independent tests in parallel.  Each part runs in its own working
+# run as five independent tests in parallel.  Each part runs in its own working
 # directory (partN.d) so the parts cannot collide on the many fixed output
 # names (initial.info, script_err.log, foo, rcErr, inconsistent, expect, ...).
 #

@@ -1,6 +1,11 @@
 include ../common.mak
 
-TESTS := jacoco2lcov.sh
+# The test is split into part1..part4 so that its jacoco2lcov runs - the whole
+# cost - run as four independent tests in parallel.  Each part runs in its own
+# working directory (partN.d) and writes the shared fixtures there via
+# setup_common.sh, so they cannot collide.
+TESTS := part1.sh part2.sh part3.sh part4.sh
 
 clean:
-	$(shell ./jacoco2lcov.sh --clean)
+	for t in $(TESTS) ; do ./$$t --clean ; done
+	rm -rf part1.d part2.d part3.d part4.d
