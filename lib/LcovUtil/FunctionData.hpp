@@ -663,6 +663,19 @@ public:
                     uint32_t callee, uint32_t file = 0, uint32_t aliases = 0,
                     int8_t statement = 0);
 
+    // Add the sites of 'that' (data from another .info file) to mine, from
+    // from its site 'start' onward. Sites are processed in order.  An ordinal
+    // that I gave to another callee is resolved the same way as
+    // '_resolveCallSite' would have - so the ordinals handed out are the
+    // ones the loop would hand out.
+    // 'changed' is set if any site changed my data, in the sense of
+    // addCallSite.  Returns the index of the first site of 'that' NOT merged
+    // or the size of the merged set when all sites are merged.
+    // A site whose resolved ordinal is past MAX_CALLSITE_ORDINAL is
+    // returned to lcovutil.pm, which will raise an out-of-range 'die'
+    std::size_t unionCallSites(const FunctionEntry& that, std::size_t start,
+                               bool& changed);
+
     // Drop the site at this location.  Returns true if there was one.
     bool removeCallSite(int32_t line, int32_t column, int32_t ordinal,
                         uint32_t file = 0);
@@ -767,6 +780,21 @@ public:
     int64_t numHit(bool merged) const;
 
     std::pair<int64_t, int64_t> callgraph_found_and_hit() const;
+
+    // ---- merge ----------------------------------------------------------------
+    // Add the functions of 'that' into me - in the same way as
+    // 'FunctionMap::union' would have.  'changed' is set if my coverage data
+    // changed, in the sense addAliasCount and addCallSite mean.
+    // An entry this does not merge is handed back in 'deferred' as (start line,
+    // -1), for lcovutil.pm to merge with its diagnostics:  one whose name I
+    // already know, which define_function has something to say about;  one at
+    // a line I have for another file;  and a differential one, or one with a
+    // differential alias, whose counts are not addAlias's to sum.  An
+    // entry whose call sites stopped (see FunctionEntry::unionCallSites) comes
+    // back as (start line, index of the first site not merged), with the rest
+    // of it merged.
+    typedef std::vector<std::pair<int32_t, int64_t>> Deferred;
+    void unionWith(const FunctionMap& that, bool& changed, Deferred& deferred);
 
     // ---- raw access, for serialization and iteration -------------------------
 

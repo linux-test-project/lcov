@@ -319,7 +319,7 @@ LCOV_INLINE void* FunctionAlias::callers() const
 LCOV_INLINE void FunctionAlias::set_callers(void* handle)
 {
     if (handle == callers_)
-        return;
+        return; // LCOV_UNREACHABLE_LINE - the only caller passes a new list
     release_callers();
     callers_ = handle;
 }
@@ -961,6 +961,43 @@ LCOV_INLINE int FunctionEntry::addCallSite(int32_t line, int32_t column,
     return 1;
 }
 
+LCOV_INLINE std::size_t FunctionEntry::unionCallSites(const FunctionEntry& that,
+                                                      std::size_t start,
+                                                      bool&       changed)
+{
+    // merging an entry into itself would insert into the list being read:
+    //   read a copy of it instead
+    std::vector<CallSite> copy;
+    const CallSite*       first = that.calls_.begin();
+    const std::size_t     n     = that.calls_.size();
+    if (&that == this) {
+        copy.assign(first, first + n);
+        first = copy.data();
+    }
+    for (std::size_t i = start; i < n; ++i) {
+        const CallSite& s = first[i];
+        // what 'addCallSite' in lcovutil.pm makes of the site as
+        //   'callSiteData' hands it over:  a call written in my own file is
+        //   recorded as 0 -- my file need not be yours -- and only such a call
+        //   has a statement line
+        const uint32_t file      = s.file == file_ ? 0 : s.file;
+        const int8_t   statement = 0 == file ? s.statement : 0;
+        int r = addCallSite(s.line, s.column, s.ordinal, s.count, s.callee, file,
+                            s.aliases, statement);
+        if (-1 == r) {
+            const int32_t ordinal =
+                resolveOrdinal(s.line, s.column, file, s.callee);
+            if (ordinal > MAX_CALLSITE_ORDINAL)
+                return i;
+            r = addCallSite(s.line, s.column, ordinal, s.count, s.callee, file,
+                            s.aliases, statement);
+        }
+        if (1 == r)
+            changed = true;
+    }
+    return n;
+}
+
 LCOV_INLINE bool FunctionEntry::removeCallSite(int32_t line, int32_t column,
                                                int32_t ordinal, uint32_t file)
 {
@@ -1146,4 +1183,55 @@ LCOV_INLINE void FunctionMap::registerEntryName(
     uint32_t name, std::shared_ptr<FunctionEntry> entry)
 {
     byName_[name] = std::move(entry);
+}
+
+LCOV_INLINE void FunctionMap::unionWith(const FunctionMap& that, bool& changed,
+                                        Deferred& deferred)
+{
+    // The keys first:  'that' may be me, and an insert must not move the map
+    // being walked.
+    for (int32_t key : that.keylist()) {
+        const std::shared_ptr<FunctionEntry> yours = that.findKey(key);
+        // An entry is filed under its own start line - insert and relocate set
+        // both - so mine, if there is one, starts where yours does.  An alias
+        // with no count is a differential one.
+        bool plain = !yours->is_differential();
+        yours->for_each_alias([&](uint32_t, const FunctionAlias& a) {
+            if (a.is_differential())
+                plain = false;
+        });
+        FunctionEntry* mine = findKey(key).get();
+        if (!plain ||
+            (nullptr == mine ? nullptr != findName(yours->name_id()).get()
+                             : mine->file_id() != yours->file_id())) {
+            deferred.emplace_back(key, -1);
+            continue;
+        }
+        if (nullptr == mine) {
+            // define_function:  nothing is here, under this line or this name
+            mine = insert(yours->name_id(), key, yours->end_line(),
+                          yours->has_end_line())
+                       .get();
+            registerName(yours->name_id(), mine);
+            changed = true;
+        }
+        yours->for_each_alias([&](uint32_t name, const FunctionAlias& a) {
+            if (mine->addAliasCount(name, a.count()))
+                changed = true;
+            if (!findName(name))
+                registerName(name, mine);
+            FunctionAlias* m = mine->alias(name);
+            if (a.is_external())
+                m->set_external();
+            if (a.has_external_callers())
+                m->add_external_calls(a.external_calls());
+            m->add_merged(a.merged());
+        });
+        const std::size_t n    = yours->numCallSites();
+        const std::size_t next = mine->unionCallSites(*yours, 0, changed);
+        if (next != n)
+            deferred.emplace_back(key, static_cast<int64_t>(next));
+        if (yours->has_external_callees())
+            mine->set_external_callees();
+    }
 }

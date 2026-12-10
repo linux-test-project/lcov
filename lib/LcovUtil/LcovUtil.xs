@@ -1881,7 +1881,7 @@ static FunctionAlias_wrapper* functionalias_deserialize_binary(
         read_alias_payload(r, *owner);
         std::vector<uint32_t> names = owner->aliasNames();
         if (names.empty())
-            throw std::runtime_error("empty payload");
+            throw std::runtime_error("empty payload"); // LCOV_UNREACHABLE_LINE - read_alias_payload always adds one
         return new FunctionAlias_wrapper(owner, owner->alias(names[0]));
     } catch (const std::exception& e) {
         delete owner;
@@ -5402,6 +5402,21 @@ _addCallSite(self, line, column, ordinal, count, callee, file, aliases, statemen
   OUTPUT:
     RETVAL
 
+void
+_unionCallSites(self, that, start)
+    SV* self
+    SV* that
+    SV* start
+  PPCODE:
+    /* the loop of 'unionCallSites' in lcovutil.pm, from your site 'start' on:
+     * answers (changed, the index of the first of your sites not merged) -
+     * see FunctionEntry::unionCallSites */
+    bool        changed = false;
+    std::size_t next    = sv_to_functionentry(self)->unionCallSites(
+        *sv_to_functionentry(that), (std::size_t)SvUV(start), changed);
+    XPUSHs(sv_2mortal(newSViv(changed ? 1 : 0)));
+    XPUSHs(sv_2mortal(newSVuv((UV)next)));
+
 int
 _removeSite(self, key)
     SV* self
@@ -5812,6 +5827,24 @@ numHit(self, ...)
     RETVAL = (IV)sv_to_functionmap(self)->map->numHit(merged);
   OUTPUT:
     RETVAL
+
+void
+_union(self, that)
+    SV* self
+    SV* that
+  PPCODE:
+    /* (changed, key, start, key, start, ...):  the entries left for
+     * 'FunctionMap::union' in lcovutil.pm - see FunctionMap::unionWith */
+    bool                  changed = false;
+    FunctionMap::Deferred deferred;
+    sv_to_functionmap(self)->map->unionWith(*sv_to_functionmap(that)->map,
+                                            changed, deferred);
+    EXTEND(SP, 1 + 2 * deferred.size());
+    PUSHs(sv_2mortal(newSViv(changed ? 1 : 0)));
+    for (const auto& d : deferred) {
+        PUSHs(sv_2mortal(newSViv((IV)d.first)));
+        PUSHs(sv_2mortal(newSViv((IV)d.second)));
+    }
 
 void
 get_callgraph_found_and_hit(self)

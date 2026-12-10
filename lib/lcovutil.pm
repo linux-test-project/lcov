@@ -9040,18 +9040,24 @@ sub addCallSite
     $aliases   = undef if defined($aliases) && $aliases eq '';
     $statement = undef
         if defined($statement) && ($statement == $line || defined($file));
-    my $key = _siteKey($line, $column, $ordinal, $file);
     # Normalized here rather than in the reader so that every producer of a
     #   site - the '.info' reader, geninfo, a future front end - is held to the
     #   same arithmetic as every other count.
     # '-' is not a count and is passed through, exactly as BranchElement::new
     #   leaves the marker alone:  it is the one value normalize_count must not
-    #   see, because 'looks_like_number' would call it ERROR_FORMAT
+    #   see, because 'looks_like_number' would call it ERROR_FORMAT.
+    #   The common case is a plain integer short enough not to saturate
+    #   which normalize_count returns as the value.
     my $normalized = $count;
-    if (!defined($count) || $count ne '-') {
+    if (defined($count) &&
+        $count =~ /^(?:0|[1-9][0-9]{0,17})\z/ &&
+        !defined($lcovutil::excessive_count_threshold)) {
+        $normalized = 0 + $count;
+    } elsif (!defined($count) || '-' ne $count) {
         my $errno;
         ($normalized, $errno) = lcovutil::normalize_count($count);
         if (defined($errno)) {
+            my $key = _siteKey($line, $column, $ordinal, $file);
             lcovutil::report_format_error($errno, 'call', $count,
                                           "call site $key in '" .
                                               $self->name() . "' of " .
@@ -9066,10 +9072,11 @@ sub addCallSite
         ($ordinal, $changed) =
             $self->_resolveCallSite($line, $column, $file, $normalized,
                                     $callee, $aliases, $statement);
-        $key = _siteKey($line, $column, $ordinal, $file);
     }
+    return $changed if 0 <= $changed;
     # the messages below name the file the call is written in
     my $where = defined($file) ? $file : $self->file();
+    my $key   = _siteKey($line, $column, $ordinal, $file);
     if (-2 == $changed) {
         # Not representable rather than not consistent:  a call site record
         #   holds MAX_CALLSITE_ORDINAL ordinals, and there is no partial answer
@@ -9085,24 +9092,21 @@ sub addCallSite
             " calls at one location are supported" .
             MessageContext::context());
     }
-    if (0 > $changed) {
-        # Same file, same line, same column, same ordinal, different target,
-        #   within one input:  the data is malformed - one compiled unit cannot
-        #   have two calls with one identity.  Keep the first and name both.
-        #   Across inputs this is not an error - see _resolveCallSite
-        my $existing = ($self->callSiteData($key))[4];
-        lcovutil::ignorable_error($lcovutil::ERROR_MISMATCH,
-                                  '"' .
-                                      $where . '":' .
-                                      $line .
-                                      ": call site $key in '" .
-                                      $self->name() .
-                                      "' calls '$existing" .
-                                      "' but also '$callee'" .
-                                      MessageContext::context());
-        return 0;
-    }
-    return $changed;
+    # Same file, same line, same column, same ordinal, different target,
+    #   within one input:  the data is malformed - one compiled unit cannot
+    #   have two calls with one identity.  Keep the first and name both.
+    #   Across inputs this is not an error - see _resolveCallSite
+    my $existing = ($self->callSiteData($key))[4];
+    lcovutil::ignorable_error($lcovutil::ERROR_MISMATCH,
+                              '"' .
+                                  $where . '":' .
+                                  $line .
+                                  ": call site $key in '" .
+                                  $self->name() .
+                                  "' calls '$existing" .
+                                  "' but also '$callee'" .
+                                  MessageContext::context());
+    return 0;
 }
 
 sub _addCallSite
@@ -9493,6 +9497,15 @@ sub setCallSiteTla
     $site->[SITE_TLA] = $tla;
 }
 
+sub _nativeMerge
+{
+    # Whether a merge may run natively - FunctionEntry::_unionCallSites and
+    #   FunctionMap::_union - rather than as the Perl loop it replaces.
+    return $lcovutil::XS_LOADED &&
+        $lcovutil::verbose < 2  &&
+        !defined($lcovutil::excessive_count_threshold);
+}
+
 sub unionCallSites
 {
     # add your call sites to mine:  a site we both have sums its counts, and a
@@ -9501,9 +9514,20 @@ sub unionCallSites
     #   see _resolveCallSite, which is also why this walks your sites in source
     #   order rather than hash order:  the ordinals it hands out then depend only
     #   on the data
-    my ($self, $that) = @_;
+    # '$start' is the index of the first of your sites to add
+    my ($self, $that, $start) = @_;
     my $changed = 0;
-    foreach my $key ($that->sortedCallSiteKeys()) {
+    $start //= 0;
+    # The XS implementation does the loop natively - see _nativeMerge.  A site
+    #   whose resolved ordinal is larger than MAX_CALLSITE_ORDINAL terminates
+    #   iteration and the following loop continues from there.
+    if (_nativeMerge()) {
+        ($changed, $start) = $self->_unionCallSites($that, $start);
+        return $changed if $start == $that->numCallSites();
+    }
+    my @keys = $that->sortedCallSiteKeys();
+    splice(@keys, 0, $start);
+    foreach my $key (@keys) {
         my ($line, $column, $ordinal, $count, $callee, $file, $aliases,
             $statement)
             = $that->callSiteData($key);
@@ -9910,7 +9934,27 @@ sub union
     my ($self, $that) = @_;
 
     my $changed = 0;
-    foreach my $key ($that->keylist()) {
+    my @keys;
+    if (FunctionEntry::_nativeMerge()) {
+        # The XS implementation merges natively every function about which the
+        #   loop below has nothing to say, and hands back the rest:  a start
+        #   index of -1 for a function to merge here, and otherwise the call
+        #   site its merge stopped at - see FunctionMap::unionWith
+        my @rest;
+        ($changed, @rest) = $self->_union($that);
+        while (@rest) {
+            my ($key, $start) = splice(@rest, 0, 2);
+            if (0 > $start) {
+                push(@keys, $key);
+            } else {
+                $self->findKey($key)
+                    ->unionCallSites($that->findKey($key), $start);
+            }
+        }
+    } else {
+        @keys = $that->keylist();
+    }
+    foreach my $key (@keys) {
         my $thatData = $that->findKey($key);
         my $thisData = $self->findKey($key);
         if (!defined($thisData)) {

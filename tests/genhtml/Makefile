@@ -30,7 +30,8 @@ TESTS := \
   lcovrc \
   htmlgen \
   columns \
-  multidiff
+  multidiff \
+  cgreport
 
 
 DISABLED := part1.sh part2.sh target.sh
