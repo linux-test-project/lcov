@@ -4089,6 +4089,17 @@ sub _categorizeBranchCov
                 }
             }
         }
+        if ('UNK' eq $data->tla() && defined($base)) {
+            # get here with a baseline branch on a line which isn't in either
+            #   the baseline or current data - so '_categorizeLineCov' left
+            #   the line as its initial 'UNK'.  A line with 'current' branch
+            #   data has a line record (see above), so this line is only in
+            #   the baseline:  it is deleted, and was either covered or not
+            #   covered in the baseline.
+            # Reachable input:  inconsistent baseline data with the
+            #   consistency check off.
+            $data->tla($base->hasHitElement() ? 'DCB' : 'DUB');
+        }
     }
 }
 
@@ -4274,6 +4285,17 @@ sub _categorizeMcdcCov
                 }
             }
         }    # endif deleted line
+        if ('UNK' eq $data->tla() && defined($base)) {
+            # get here with a baseline MC/DC block on a line which has no
+            #   line data in either baseline or current - see the same case
+            #   at the end of '_categorizeBranchCov'.  Take the category of
+            #   the block's expressions, above:  deleted or excluded, covered
+            #   or not.
+            my $hit = ($base->totals())[1];
+            my @tla =
+                $type == DiffMap::DELETE ? ('DCB', 'DUB') : ('ECB', 'EUB');
+            $data->tla($hit ? $tla[0] : $tla[1]);
+        }
     }    # foreach line
 }
 
@@ -7193,10 +7215,14 @@ sub _countLineTlaData
         # this case can happen if the line number annotations are
         #   wrong in the .info file - so the first line of some function
         #   or some branch coverage line number turns out not to be an
-        #   executable source code line
+        #   executable source code line.
+        #   Every coverpoint kind now categorizes a line it creates (see the
+        #   'UNK' checks in the _categorize* methods).
+        # LCOV_UNREACHABLE_START
         lcovutil::ignorable_error($lcovutil::ERROR_UNKNOWN_CATEGORY,
                "unexpected category $tla for line " . $self->path() . ":$line");
         return;
+        # LCOV_UNREACHABLE_STOP
     }
     # one more line in this bucket...
     $fileSummary->[SummaryInfo::LINE_DATA]->[SummaryInfo::DATA]->{$tla} += 1;

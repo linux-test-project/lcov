@@ -17,11 +17,13 @@ TESTS := \
   usage.sh \
   empty.sh \
   geninfo.sh \
+  geninfo2.sh \
   unsupported.sh \
   differential.sh \
   differential2.sh \
   summary.sh \
-  attribution.sh
+  attribution.sh \
+  edges.sh
 
 clean:
 	for t in $(TESTS) ; do ./$$t --clean ; done
