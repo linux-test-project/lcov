@@ -649,6 +649,19 @@ our $forceBadData =
     exists($ENV{LCOV_FORCE_BAD_DATA}) ? $ENV{LCOV_FORCE_BAD_DATA} : 0;
 our $forceStoreFail =
     exists($ENV{LCOV_FORCE_STORE_FAIL}) ? $ENV{LCOV_FORCE_STORE_FAIL} : 0;
+# 'LCOV_FORCE_CHILD_FAIL=N':  the next N children write their data as usual,
+#   then exit non-zero - which is what a child whose work threw after it had
+#   something to hand back looks like.  See 'ForkManager::fork_one'.
+our $forceChildFail =
+    exists($ENV{LCOV_FORCE_CHILD_FAIL}) ? $ENV{LCOV_FORCE_CHILD_FAIL} : 0;
+# 'LCOV_FORCE_THROTTLE_WAIT=N':  the next N times 'ForkManager::throttle' of a
+#   memory-throttled client is asked to add a child while one of its own is
+#   still running, it behaves as if the next unit would not fit in memory -
+#   so it waits for a child to finish.  Which children are alive when a unit
+#   is dispatched is otherwise up to the machine.
+our $forceThrottleWait =
+    exists($ENV{LCOV_FORCE_THROTTLE_WAIT}) ? $ENV{LCOV_FORCE_THROTTLE_WAIT} :
+    0;
 our $maxMemory;    # zero indicates no memory limit to parallelism
 our $memoryPercentage;
 our $in_child_process   = 0;
@@ -4548,29 +4561,21 @@ sub check_parent_process
     #   ordered and which reaps from three places - drives 'fork_one',
     #   'reap_one' and 'throttle' itself.
     #
-    # Two of these callbacks are not covered in regression tests because
-    #   reaching them from a tool means arranging a state which the
-    #   tool's own timing decides:
+    # Two of these callbacks are reached only by states which the tool's own
+    #   timing decides, so regression tests force them by fault injection:
     #     - 'remaining' has exactly one caller:  the line 'throttle' prints when
-    #       it decides to wait for memory ('$tooBig' there).  That wants MORE
-    #       THAN ONE child of that client already running, and the estimate for
-    #       the next unit over 'max_memory', at the instant the unit is
-    #       dispatched.  A tiny 'max_memory' does force the wait (see
-    #       tests/lcov/fork_throttle) - but it drives this manager directly
-    #       and registers no 'remaining' of its own;  going through a tool
-    #       instead means holding a second child of the SAME phase alive across
-    #       the dispatch, and how long a child lives is not something a test
-    #       controls.
-    #     - 'childFailMessage' needs a child which returned non-zero AND left a
-    #       dump the parent could read - one whose work threw where the child
-    #       could still hand back what it had (see genhtml's '_process_child').
-    #       A child which was killed, died, or left no dump is retried instead
-    #       ('report_retry' above), and that is the path every injected failure
-    #       in tests/lcov/parallel_fail takes:  even the case whose data the
-    #       parent cannot read is a child which exited 0.
-    #   Both callbacks only interpolate this client's name for a unit of work
-    #   into a string, so what is untested is the wording of a message rather
-    #   than a decision.
+    #       it decides to wait for memory ('$tooBig' there) while a child of
+    #       that client is still running.  'LCOV_FORCE_THROTTLE_WAIT=N' makes
+    #       a memory-throttled client take that wait (see tests/html2lcov
+    #       part5.sh and tests/lcov/parallel_fail parallel_fail2.sh and
+    #       parallel_fail3.sh).
+    #     - 'childFailMessage' needs a child which exited non-zero after it
+    #       left its dump.  A child which was killed, died, or left no dump is
+    #       retried instead ('report_retry' above).  'LCOV_FORCE_CHILD_FAIL=N'
+    #       makes the next N children write their data and then exit 1 (see
+    #       the same tests).  Note that the parent does not read the dump of a
+    #       child which exited non-zero, so 'payload' is never set in the
+    #       context passed to 'childFailMessage'.
 
     package lcovutil::ForkManager;
 
@@ -4732,6 +4737,13 @@ sub check_parent_process
             --$lcovutil::forceStoreFail;
             $failStore = 1;
         }
+        # 'LCOV_FORCE_CHILD_FAIL=N':  the same, for a child which dumps its data
+        #   and then says that it failed
+        my $failChild = 0;
+        if ($lcovutil::forceChildFail) {
+            --$lcovutil::forceChildFail;
+            $failChild = 1;
+        }
         # the temp directory and prefix are for the fault injections, which need
         #   to know where this child's output and data would have gone
         my $pid = lcovutil::fork_child($self->{tempDir}, $self->{prefix});
@@ -4746,7 +4758,9 @@ sub check_parent_process
         $self->{failedAttempts} = 0;
         if (0 == $pid) {
             # I'm the child.  This does not return.
-            exit($self->_run_child($unit, $id, $forkAt, $failStore));
+            my $status =
+                $self->_run_child($unit, $id, $forkAt, $failStore, $failChild);
+            exit($status);
         }
         $self->{children}->{$pid} = [$unit, $id, $forkAt];
         # Hold what we predicted this one costs until it is reaped:  the throttle
@@ -4761,7 +4775,7 @@ sub check_parent_process
 
     sub _run_child
     {
-        my ($self, $unit, $id, $forkAt, $failStore) = @_;
+        my ($self, $unit, $id, $forkAt, $failStore, $failChild) = @_;
 
         $self->{childInit}->($unit, $id) if $self->{childInit};
         # The job label has to be unique across the whole run - see
@@ -4838,6 +4852,7 @@ sub check_parent_process
             }
             $self->{postStore}->($unit, $id, $dumpf, $dumpStart)
                 if $self->{postStore};
+            $status = 1 if $failChild;
         }
         return $status;
     }
@@ -5081,6 +5096,15 @@ sub check_parent_process
                          '') .
                     ") > $lcovutil::maxMemory"
                     if $tooBig;
+            }
+            if (!$tooBig &&
+                $running > 0 &&
+                $self->{memoryThrottle} &&
+                $lcovutil::forceThrottleWait) {
+                # fault injection - see 'LCOV_FORCE_THROTTLE_WAIT'
+                --$lcovutil::forceThrottleWait;
+                $tooBig  = 1;
+                $message = 'LCOV_FORCE_THROTTLE_WAIT memory constraint';
             }
             last unless ($running >= $limit || $tooBig);
             lcovutil::info(1,

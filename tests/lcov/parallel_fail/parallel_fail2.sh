@@ -201,12 +201,45 @@ expect_msg cap_oom cap_oom.log \
     'compute job [0-9]+: killed by OS - possibly due to out-of-memory'
 expect_same cap_oom cap_base.info cap_oom.info
 
+echo "*** site 4: a compute child which reports success but leaves unusable data"
+# the parent finds the dumpfile, but cannot deserialize it:  that is the
+#   'mergeFailMessage' of the capture, and an error rather than a retry
+LCOV_FORCE_BAD_DATA=1 $COVER $GENINFO_TOOL . $CAPTURE \
+    -o cap_bd.info > cap_bd.log 2>&1
+expect_nonzero cap_bd $?
+expect_msg cap_bd cap_bd.log 'unable to deserialize .*dumper_[0-9]+'
+reject_msg cap_bd cap_bd.log 'due to signal'
+
 echo "*** site 4: a process the parent never forked"
 LCOV_FORCE_ORPHAN=1 $COVER $GENINFO_TOOL . $CAPTURE $ORPHAN \
     -o cap_orph.info > cap_orph.log 2>&1
 expect_status cap_orph $? 0
 expect_msg cap_orph cap_orph.log 'found unknown process [0-9]+ while waiting'
 expect_same cap_orph cap_base.info cap_orph.info
+
+echo "*** site 4: the memory throttle waits for a running chunk"
+# the second chunk is dispatched while the first is still running (it has not
+#   been reaped):  the injection makes the throttle treat it as too big, so the
+#   parent waits for the first one and says how much work is left
+LCOV_FORCE_THROTTLE_WAIT=1 $COVER $GENINFO_TOOL . $CAPTURE -v \
+    -o cap_tw.info > cap_tw.log 2>&1
+expect_status cap_tw $? 0
+expect_msg cap_tw cap_tw.log \
+    'LCOV_FORCE_THROTTLE_WAIT memory constraint violated: waiting.  [0-9]+ remaining'
+expect_same cap_tw cap_base.info cap_tw.info
+
+echo "*** site 4: a compute child which leaves its data and then exits non-zero"
+# not a retry:  the parent says it ignores that chunk's data - an error unless
+#   the 'child' category is ignored
+LCOV_FORCE_CHILD_FAIL=1 $COVER $GENINFO_TOOL . $CAPTURE \
+    -o cap_cf.info > cap_cf.log 2>&1
+expect_nonzero cap_cf $?
+expect_msg cap_cf cap_cf.log \
+    "\(child\) .*'ignoring data in chunk [0-9]+': child [0-9]+ returned non-zero exit status 1"
+LCOV_FORCE_CHILD_FAIL=1 $COVER $GENINFO_TOOL . $CAPTURE --ignore-errors child \
+    -o cap_cfi.info > cap_cfi.log 2>&1
+expect_status cap_cfi $? 0
+expect_msg cap_cfi cap_cfi.log 'ignoring data in chunk [0-9]+'
 
 
 finish parallel_fail2

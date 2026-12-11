@@ -44,7 +44,9 @@ RC_OPTS = --rc merge_continuation_lines=1
 #  report is worth having - and then exits non-zero.
 #  Note the LcovUtil capture in 'info', which deliberately does not use this:
 #  a '.gcda' which the gcov on PATH cannot read is expected there, and is
-#  warned about rather than treated as a failure.
+#  warned about rather than treated as a failure.  Any other failure of that
+#  capture - a hit in an LCOV_UNREACHABLE region, say - is a failure:  skipping
+#  it would silently drop every C++ coverpoint from the report.
 CHECK_RC = rc=0 ;                                                    \
 	checkrc() {                                                  \
 	  if [ 0 != $$2 ] ; then                                     \
@@ -62,6 +64,12 @@ excel:
 #  per-test databases;  'cover' cannot read that (see the comment in
 #  common.tst), so drop it here too rather than lose the whole report
 #  because one testcase was interrupted
+# The XS and the pure-Perl processes write to separate Devel::Cover databases
+#   - $(COVER_DB) and $(COVER_DB)_pp;  for a testcase, cover_db.d/<test> and
+#   cover_db.d/<test>_pp - because a database first written by an XS process
+#   drops the pure-Perl coverage of every lcovutil.pm sub the extension replaces
+#   (see tests/lib/LcovTestCover.pm).  Each is merged and translated on its own,
+#   and the two halves are added together, as .info data, into perlcov.info.
 # $(MCDC_OPTS)/$(MCDC_FILTER) come from common.mak and are empty unless the
 #  toolchain which built the extension can produce MC/DC data and the gcov
 #  which reads it can report it;  see the comment there
@@ -71,41 +79,67 @@ info:
 	if [ "x$(COVERAGE)" != 'x' ] ; then                          \
 	  if [ -d cover_db.d ] ; then                                \
 	    rm -f cover_db.d/*.log ;                                 \
-	    find cover_db.d $(COVER_DB) -maxdepth 2 -name digests    \
-	        -empty -print -delete 2>/dev/null ;                  \
-	    DBS=cover_db.d/* ;                                       \
-	    cover -write $(COVER_DB) $$DBS > cover.log 2>&1 ;        \
-	    checkrc "cover -write $(COVER_DB)" $$? ;                 \
+	    find cover_db.d $(COVER_DB) $(COVER_DB)_pp -maxdepth 2   \
+	        -name digests -empty -print -delete 2>/dev/null ;    \
+	    XS_DBS= ;                                                \
+	    PP_DBS= ;                                                \
+	    for db in cover_db.d/* ; do                              \
+	      case $$db in                                           \
+	        *_pp) PP_DBS="$$PP_DBS $$db" ;;                      \
+	        *_py) ;;                                             \
+	        *) XS_DBS="$$XS_DBS $$db" ;;                         \
+	      esac ;                                                 \
+	    done ;                                                   \
+	    rm -f cover.log ;                                        \
+	    if [ "x$$XS_DBS" != 'x' ] ; then                         \
+	      cover -write $(COVER_DB) $$XS_DBS >> cover.log 2>&1 ;  \
+	      checkrc "cover -write $(COVER_DB)" $$? ;               \
+	    fi ;                                                     \
+	    if [ "x$$PP_DBS" != 'x' ] ; then                         \
+	      cover -write $(COVER_DB)_pp $$PP_DBS >> cover.log 2>&1 ; \
+	      checkrc "cover -write $(COVER_DB)_pp" $$? ;            \
+	    fi ;                                                     \
 	    if [ "x$(PER_TEST_COVERAGE)" != 'x' ] ; then             \
 	      mkdir -p $(PER_TEST_COVERAGE) ;                        \
-              for db in $$DBS ; do                                   \
+	      for db in $$XS_DBS $$PP_DBS ; do                       \
 	         echo ----- $$db ------------- ;                     \
 	         cover $$db > $$db.log 2>&1 ;                        \
 	         checkrc "cover $$db" $$? ;                          \
 	         $(PERL2LCOV_TOOL) $(CAPTURE_OPTS)                   \
 	           -o $(PER_TEST_COVERAGE)/`basename $$db`_cov.info $$db \
-                   --version-script $(VERSION_SCRIPT)                \
+	           --version-script $(VERSION_SCRIPT)                \
 		   $(EXCL_OPTS) $(OMIT_OPTS) $(IGNORE_OPTS) $(RC_OPTS) \
-                   --filter region ;                                 \
+	           --filter region --include $(ROOT_DIR) ;           \
 	         checkrc "perl2lcov $$db" $$? ;                      \
 	      done ;                                                 \
 	      ( cd $(PER_TEST_COVERAGE);                             \
 	        $(LCOV_TOOL) $(CAPTURE_OPTS) -o total.info           \
-		  --branch --keep-going                              \
+		  --branch --keep-going $(IGNORE_OPTS)               \
 		  --version-script $(VERSION_SCRIPT)                 \
-		  $(foreach f, $(shell ls *.info), -a $$f)           \
+		  `for f in *.info ; do echo "-a $$f" ; done`        \
 	      ) ;                                                    \
 	      checkrc "lcov -a in $(PER_TEST_COVERAGE)" $$? ;        \
 	    fi ;                                                     \
 	  fi ;                                                       \
-	  cover $(COVER_DB) > cover.log 2>&1 ;                       \
-	  checkrc "cover $(COVER_DB)" $$? ;                          \
-	  $(PERL2LCOV_TOOL) $(CAPTURE_OPTS)                          \
-	       -o perlcov.info $(COVER_DB)                           \
-               --version-script $(VERSION_SCRIPT)                    \
-	       $(EXCL_OPTS) $(OMIT_OPTS) $(IGNORE_OPTS) $(RC_OPTS)   \
-               --filter region --include $(ROOT_DIR) ;               \
-	  checkrc 'perl2lcov -o perlcov.info' $$? ;                  \
+	  PERL_INFO= ;                                               \
+	  for db in $(COVER_DB) $(COVER_DB)_pp ; do                  \
+	    if [ -d $$db ] ; then                                    \
+	      info=`basename $$db`.info ;                            \
+	      cover $$db >> cover.log 2>&1 ;                         \
+	      checkrc "cover $$db" $$? ;                             \
+	      $(PERL2LCOV_TOOL) $(CAPTURE_OPTS)                      \
+	         -o $$info $$db                                      \
+	         --version-script $(VERSION_SCRIPT)                  \
+	         $(EXCL_OPTS) $(OMIT_OPTS) $(IGNORE_OPTS) $(RC_OPTS) \
+	         --filter region --include $(ROOT_DIR) ;             \
+	      checkrc "perl2lcov -o $$info" $$? ;                    \
+	      PERL_INFO="$$PERL_INFO -a $$info" ;                    \
+	    fi ;                                                     \
+	  done ;                                                     \
+	  $(LCOV_TOOL) $(CAPTURE_OPTS) -o perlcov.info $$PERL_INFO   \
+	       --branch --version-script $(VERSION_SCRIPT)           \
+	       $(IGNORE_OPTS) $(RC_OPTS) ;                           \
+	  checkrc 'lcov -o perlcov.info' $$? ;                       \
 	  if [ -f $(PYCOV_DB) ] ; then                               \
 	    $(PY2LCOV_TOOL) $(CAPTURE_OPTS) -o pycov.info $(PYCOV_DB)\
                  --version-script $(VERSION_SCRIPT) $(RC_OPTS) ;     \
@@ -135,13 +169,19 @@ info:
 		--exclude 'tests/*' --exclude scheduling             \
 		--omit '\bcroak\S*\(' --omit std::runtime_error      \
 		--include $(LCOVLIBDIR)                              \
-	        --ignore inconsistent,empty,unused ;                 \
-	    if [ 0 != $$? ] ; then                                   \
+	        --ignore inconsistent,empty,unused > LcovUtil.log 2>&1 ; \
+	    xsrc=$$? ;                                               \
+	    cat LcovUtil.log ;                                       \
+	    if [ 0 != $$xsrc ] ; then                                \
 	      rm -f LcovUtil.info ;                                  \
-	      echo "*** WARNING: skipping XS coverage - cannot read the .gcda in $(LCOVLIBDIR) with:" ; \
-	      gcov --version | head -1 ;                             \
-	      echo "***   the extension's .gcda can only be read by the gcov matching the g++" ; \
-	      echo "***   which compiled it" ;                       \
+	      if grep -q 'ERROR: (version)' LcovUtil.log ; then      \
+	        echo "*** WARNING: skipping XS coverage - cannot read the .gcda in $(LCOVLIBDIR) with:" ; \
+	        gcov --version | head -1 ;                           \
+	        echo "***   the extension's .gcda can only be read by the gcov matching the g++" ; \
+	        echo "***   which compiled it" ;                     \
+	      else                                                   \
+	        checkrc 'lcov -o LcovUtil.info (see LcovUtil.log)' $$xsrc ; \
+	      fi ;                                                   \
 	    fi ;                                                     \
 	  fi ;                                                       \
 	fi ;                                                         \
@@ -177,4 +217,4 @@ report: excel info html
 clean: clean_echo clean_subdirs
 	rm -f *.info *.log *.counts *.gcov test.log test.time report.xlsx \
 	    $(PYCOV_DB)
-	rm -rf $(COVER_DB) $(HTML_RPT) $(PER_TEST_COVERAGE) cover_db.d src
+	rm -rf $(COVER_DB) $(COVER_DB)_pp $(HTML_RPT) $(PER_TEST_COVERAGE) cover_db.d src

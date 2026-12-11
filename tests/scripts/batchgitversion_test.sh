@@ -45,6 +45,8 @@
 #  24.  File in submodule: key is subname/file -> "BLOB <sha>"
 #  25.  Unexpected ls-tree line (main scan) -> message to stderr, obj still built
 #  26.  Unexpected submodule foreach line -> message to stderr, obj still built
+#  27.  Real nested submodules (a submodule which has a submodule of its own):
+#       files at every level are found, with and without --prepend
 
 set +x
 
@@ -56,6 +58,11 @@ fi
 source ../common.tst
 
 rm -f batch_git_*.pl
+rm -rf bgv_nested.d
+
+if [ "$CLEAN_ONLY" == 1 ] ; then
+    exit 0
+fi
 
 if [ -z "$SCRIPT_DIR" ] ; then
     echo "SCRIPT_DIR not set" >&2
@@ -752,6 +759,73 @@ else
 fi
 
 # ===========================================================================
+# Test 27: nested submodules, from a real git
+#   'top' has the submodule 'mid', which has the submodule 'inner'.  The
+#   'commit' entry for 'inner' is in the ls-tree output of 'mid':  the
+#   pattern for it there had no blank between 'commit' and the SHA, so it
+#   matched nothing, and 'inner' was never entered either - its files were
+#   not in the database at all
+# ===========================================================================
+NESTED=$(pwd)/bgv_nested.d
+mkdir -p "$NESTED"
+nested_repo() {
+    git -C "$NESTED" init --quiet "$1"
+    git -C "$NESTED/$1" config user.email "test@example.com"
+    git -C "$NESTED/$1" config user.name "Test"
+    echo "// $1" > "$NESTED/$1/$1.c"
+    git -C "$NESTED/$1" add "$1.c"
+    git -C "$NESTED/$1" commit --quiet -m "initial"
+}
+nested_repo inner
+nested_repo mid
+nested_repo top
+# the submodules are added from local paths, which recent git refuses unless
+#   told otherwise
+GITSUB="git -c protocol.file.allow=always"
+( cd "$NESTED/mid" &&
+  $GITSUB submodule --quiet add "$NESTED/inner" inner &&
+  git commit --quiet -m "add inner" &&
+  cd "$NESTED/top" &&
+  $GITSUB submodule --quiet add "$NESTED/mid" mid &&
+  $GITSUB submodule --quiet update --init --recursive &&
+  git commit --quiet -m "add mid" ) > "$NESTED/setup.log" 2>&1
+if [ 0 != $? ] ; then
+    cat "$NESTED/setup.log"
+    fail "Test 27 nested: could not build the nested submodule repo"
+else
+    INNER_SHA=$(git -C "$NESTED/top/mid/inner" ls-tree HEAD inner.c | awk '{print $3}')
+    MID_SHA=$(git -C "$NESTED/top/mid" ls-tree HEAD mid.c | awk '{print $3}')
+    PL="batch_git_$(( ++TESTIDX )).pl"
+    cat > "$PL" << PLEOF
+use batchGitVersion;
+my (\$repo, \$inner, \$mid) = @ARGV;
+foreach my \$pre ('', '/build/src') {
+    my @opt = \$pre ? ("--prepend=\$pre") : ();
+    my \$p = \$pre ? "\$pre/" : '';
+    my \$obj = batchGitVersion->new(\$0, "--repo=\$repo", @opt, '-v');
+    if (!defined \$obj) { print "undef\n"; next; }
+    my \$v = \$obj->extract_version("\${p}mid/inner/inner.c");
+    print \$v eq "BLOB \$inner" ? "inner ok\n" : "inner got=\$v\n";
+    \$v = \$obj->extract_version("\${p}mid/mid.c");
+    print \$v eq "BLOB \$mid" ? "mid ok\n" : "mid got=\$v\n";
+}
+PLEOF
+    run_pl "$PL" "$NESTED/top" "$INNER_SHA" "$MID_SHA"
+    rm -f "$PL"
+    if [ "$(echo "$OUTPUT" | grep -c '^inner ok$')" != 2 ] ||
+       [ "$(echo "$OUTPUT" | grep -c '^mid ok$')" != 2 ] ; then
+        fail "Test 27 nested: got: '$OUTPUT'"
+    elif echo "$OUTPUT" | grep -q 'unexpected' ; then
+        fail "Test 27 nested: a git output line was not understood: '$OUTPUT'"
+    elif ! echo "$OUTPUT" | grep -q 'enter submodule mid/inner' ; then
+        fail "Test 27 nested: did not enter the nested submodule: '$OUTPUT'"
+    else
+        pass "Test 27: files in nested submodules are found"
+    fi
+fi
+rm -rf "$NESTED"
+
+# ===========================================================================
 # Summary
 # ===========================================================================
 echo ""
@@ -764,7 +838,9 @@ fi
 
 if [ "x$COVER" != "x" ] && [ $LOCAL_COVERAGE == 1 ] ; then
     cover ${COVER_DB} > cover.log 2>&1
-    $PERL2LCOV_TOOL -o ${COVER_DB}/perlcov.info ${COVER_DB}
+    # the per-test .pl drivers are deleted as soon as they have run, so there
+    #   is no source - and no statement data - for them
+    $PERL2LCOV_TOOL -o ${COVER_DB}/perlcov.info ${COVER_DB} --ignore unsupported,inconsistent
     $GENHTML_TOOL -o ${COVER_DB}/report ${COVER_DB}/perlcov.info --flat --show-navigation --branch
 fi
 

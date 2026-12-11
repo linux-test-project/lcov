@@ -733,8 +733,10 @@ LCOV_INLINE const CallSite* CallSiteList::end() const
 
 LCOV_INLINE void CallSiteList::grow(std::size_t needed)
 {
+    // insert() grows only a full list, and reserve() is only called on a
+    //   new entry, which has no block yet
     if (block_ && needed <= block_->capacity)
-        return;
+        return;    // LCOV_UNREACHABLE_LINE
     std::size_t count = size();
     Header*     fresh =
         static_cast<Header*>(::operator new(sizeof(Header) +

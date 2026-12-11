@@ -46,7 +46,7 @@ if [ "x$COVER" != "x" ] ; then
         /*) ;;
         *)  COVER_DB="$SRCDIR/$COVER_DB"
             export PYCOV_DB="${COVER_DB}_py"
-            PERL_COVER_ARGS="-MDevel::Cover=-db,${COVER_DB},-coverage,statement,branch,condition,subroutine,-silent,1 "
+            PERL_COVER_ARGS="$(perl_cover_args ${COVER_DB}) "
             COVER="perl $PERL_COVER_ARGS"
             ;;
     esac

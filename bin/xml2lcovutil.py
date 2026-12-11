@@ -730,10 +730,8 @@ and only the branch data is pessimistic.
                                 if currentObj:
                                     objStack.append(currentObj)
                                 objtype = m.group(3)
+                                # ('parseLine' stops the name before any '(')
                                 name = m.group(4).rstrip()
-                                if (-1 != name.find('(') and
-                                    ')' != name[-1]):
-                                    name += '...)'
                                 currentObj = { 'type':   objtype,
                                                'name':   name,
                                                'indent': indent,

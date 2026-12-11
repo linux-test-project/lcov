@@ -35,7 +35,7 @@ while [ $# -gt 0 ] ; do
             if [[ $LCOV =~ 'perl' ]] ; then
                 COVER=
             else
-                COVER="perl -MDevel::Cover=-db,$COVER_DB,-coverage,statement,branch,condition,subroutine "
+                COVER="perl -I$(cd $(dirname $0)/../../lib && pwd) -MLcovTestCover=-db,$COVER_DB,-coverage,statement,branch,condition,subroutine "
             fi
             KEEP_GOING=1
             ;;

@@ -12,7 +12,7 @@ source ../common.tst
 #   in this same directory and the harness runs the two concurrently, so a glob
 #   here deletes that test's output while it is running
 rm -rf *.xml *.dat *.json cover_one perl2lcov_report cover_genhtml \
-    err.info err.log one.info region.info br_region.info checksum.info \
+    cover_pod err.info err.log err_ign.info pod.info pod.log one.info region.info br_region.info checksum.info \
     x.info genhtml.info
 
 clean_cover
@@ -42,7 +42,46 @@ if [ 0 != $? ] ; then
     exit 1
 fi
 
+# ..and with the error ignored, the database is skipped
+$COVER ${EXEC_COVER} $PERL2LCOV_TOOL --output err_ign.info --test-name test1 \
+    ./cover_one --ignore empty 2>&1 | tee -a err.log
+if [ 0 != ${PIPESTATUS[0]} ] ; then
+    echo "failed to ignore an empty database"
+    exit 1
+fi
+
 cover cover_one -silent 1
+
+# a database with no statement data:  only 'pod' was collected.  Devel::Cover
+#   collects that with Pod::Coverage - without it, nothing is recorded at all
+if ! perl -MPod::Coverage -e 1 >/dev/null 2>&1 ; then
+    echo "SKIP: Pod::Coverage is not installed - no database without statement data"
+else
+    perl -MDevel::Cover=-db,cover_pod,-coverage,pod,-silent,1 example.pl
+    if [ 0 != $? ] ; then
+        echo "perl exec failed"
+        exit 1
+    fi
+    # (text report:  the default html one warns on a pod-only database)
+    cover cover_pod -silent 1 -report text >/dev/null
+    $COVER ${EXEC_COVER} $PERL2LCOV_TOOL --output pod.info ./cover_pod 2>&1 |
+        tee pod.log
+    if [ 0 == ${PIPESTATUS[0]} ] ; then
+        echo "expected to fail on a database without statement data"
+        exit 1
+    fi
+    grep "without statement data" pod.log
+    if [ 0 != $? ] ; then
+        echo "expected 'without statement data' message not found"
+        exit 1
+    fi
+    $COVER ${EXEC_COVER} $PERL2LCOV_TOOL --output pod.info ./cover_pod \
+        --ignore unsupported,empty 2>&1 | tee -a pod.log
+    if [ 0 != ${PIPESTATUS[0]} ] ; then
+        echo "failed to ignore a database without statement data"
+        exit 1
+    fi
+fi
 
 $COVER ${EXEC_COVER} $PERL2LCOV_TOOL --output one.info --test-name test1 ./cover_one
 if [ 0 != $? ] ; then
@@ -205,7 +244,6 @@ fi
 echo "Tests passed"
 
 if [ "x$COVER" != "x" ] && [ $LOCAL_COVERAGE == 1 ]; then
-    cover
-    $PERL2LCOV_TOOL -o ${COVER_DB}/perlcov.info ${COVER_DB}
+    perl_cover_info ${COVER_DB}/perlcov.info ${COVER_DB} --ignore inconsistent
     $GENHTML_TOOL -o ${COVER_DB}/report ${COVER_DB}/perlcov.info --flat --show-navigation --branch
 fi

@@ -154,7 +154,11 @@ sub extract_version
                 } else {
                     die("unable to execute 'git show -s $version': $!");
                 }
-                close(GITLOG) or die("unable to close");
+                # 'close' on a pipe is also false when the child exited
+                #   non-zero - so check '$?' before blaming an I/O error
+                close(GITLOG) or
+                    0 != $?   or
+                    die("unable to close 'git show' pipe: $!");
                 if (0 != $?) {
                     ($? & 0x7F) &&
                         die("git show died from signal ", ($? & 0x7F), "\n");

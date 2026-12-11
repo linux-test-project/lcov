@@ -38,6 +38,8 @@
 #  23.  A repo directory whose name contains a space
 #  24.  A '%' in a pathname survives the unchanged-file entry
 #  25.  A "git diff" which exits non-zero is reported by its exit status
+#  27.  --verbose with --exclude/--include, and -v -v: include_me reports why
+#       each file is kept or dropped
 
 set +x
 
@@ -697,6 +699,34 @@ else
     pass "Test 26: a failing 'git ls-tree' is reported by its exit status"
 fi
 
+# ---------------------------------------------------------------------------
+# Test 27: --verbose with --exclude/--include:  the patterns are echoed and
+#   include_me says why each file is kept or dropped ('no match' needs -v -v)
+# ---------------------------------------------------------------------------
+read -r REPO BASE_SHA CUR_SHA <<< "$(make_two_commit_repo)"
+ERR27=$($GITDIFF --repo "$REPO" --verbose --exclude 'bar\.c' \
+        --include 'foo\.c' "$BASE_SHA" "$CUR_SHA" 2>&1 >/dev/null)
+RC=$?
+ERR27b=$($GITDIFF --repo "$REPO" -v -v --include 'nomatch' \
+        "$BASE_SHA" "$CUR_SHA" 2>&1 >/dev/null)
+RCb=$?
+rm -rf "$REPO"
+if [ $RC -ne 0 -o $RCb -ne 0 ] ; then
+    fail "Test 27 verbose filter: expected exit 0, got $RC/$RCb; stderr: $ERR27 $ERR27b"
+elif ! echo "$ERR27" | grep -qF -- "--exclude bar\.c --include foo\.c" ; then
+    fail "Test 27 verbose filter: patterns not echoed; stderr: $ERR27"
+elif ! echo "$ERR27" | grep -qE "^exclude '/.*/src/bar\.c', pattern 'bar\\\\\.c'$" ; then
+    fail "Test 27 verbose filter: no exclude message; stderr: $ERR27"
+elif ! echo "$ERR27" | grep -qE "^include '/.*/src/foo\.c', pattern 'foo\\\\\.c'$" ; then
+    fail "Test 27 verbose filter: no include message; stderr: $ERR27"
+elif ! echo "$ERR27b" | grep -qE "^exclude '/.*/src/foo\.c': no match$" ; then
+    fail "Test 27 verbose filter: no 'no match' message with -v -v; stderr: $ERR27b"
+elif echo "$ERR27" | grep -qF ': no match' ; then
+    fail "Test 27 verbose filter: 'no match' printed with a single -v; stderr: $ERR27"
+else
+    pass "Test 27: --verbose reports include/exclude decisions"
+fi
+
 # ===========================================================================
 # Summary
 # ===========================================================================
@@ -710,7 +740,8 @@ fi
 
 if [ "x$COVER" != "x" ] && [ $LOCAL_COVERAGE == 1 ] ; then
     cover ${COVER_DB} > cover.log 2>&1
-    $PERL2LCOV_TOOL -o ${COVER_DB}/perlcov.info ${COVER_DB}
+    $PERL2LCOV_TOOL -o ${COVER_DB}/perlcov.info ${COVER_DB} \
+        --ignore unsupported,inconsistent
     $GENHTML_TOOL -o ${COVER_DB}/report ${COVER_DB}/perlcov.info --flat --show-navigation --branch
 fi
 

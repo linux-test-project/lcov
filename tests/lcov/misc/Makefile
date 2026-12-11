@@ -1,6 +1,7 @@
 include ../../common.mak
 
-TESTS := help.sh version.sh profile.sh split_char.sh zerocounters.sh language.sh
+TESTS := help.sh version.sh profile.sh split_char.sh zerocounters.sh language.sh \
+  gendesc.sh
 
 clean:
 	rm -f *.log *.json *.info *.c *.cpp *.CPP

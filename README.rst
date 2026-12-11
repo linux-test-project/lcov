@@ -2,7 +2,7 @@
 README file for the LTP GCOV extension (LCOV)
 =================================================
 
-Last changes: 2026-09-05
+Last changes: 2026-12-15
 
 Description
 ===========
@@ -181,26 +181,31 @@ moderately up-to-date Perl installation and multiple Perl packages.
 
 These perl packages include:
 
-- Capture::Tiny
-- DateTime
-- Devel::Cover
-- Devel::StackTrace
-- Digest::MD5
-- File::Spec
-- GD
+- ``Capture::Tiny``
+- ``DateTime``
+- ``DateTime::Format::W3CDTF`` (required in order to run the lcov regression
+  test suite, but not required in order to run the tool)
+- ``Devel::Cover``
+- ``Devel::Cover::DB``
+- ``Devel::Cover::Truth_Table``
+- ``Pod::Coverage``
+- ``Devel::StackTrace``
+- ``Digest::MD5``
+- ``File::Spec``
+- ``GD``
 - at least one flavor of JSON module. In order of performance/preference:
 
-  - JSON::XS
-  - Cpanel::JSON::XS
-  - JSON::PP
-  - JSON
+  - ``JSON::XS``
+  - ``Cpanel::JSON::XS``
+  - ``JSON::PP``
+  - ``JSON``
 
-- Memory::Process
-- Module::Load::Conditional
-- Scalar::Util
-- Time::HiRes
-- TimeDate
-- POSIX
+- ``Memory::Process``
+- ``Module::Load::Conditional``
+- ``Scalar::Util``
+- ``Time::HiRes``
+- ``TimeDate``
+- ``POSIX``
 
 If your system is missing any of these, then you may be able to install them
 via::

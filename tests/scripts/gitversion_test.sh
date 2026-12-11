@@ -7,9 +7,9 @@
 # in temp directories wherever git commands are required, and plain temp files
 # for not-in-repo and argument-parsing scenarios.
 #
-# Note: the gitversion WRAPPER script does not expose --local-change (it is
-# not in its GetOptions list).  Tests for CHECK_LOCAL_CHANGE therefore call
-# gitversion.pm directly via "perl -I$SCRIPT_DIR".
+# Note: the gitversion WRAPPER script used to reject --local-change (it was
+# not in its GetOptions list).  Tests 20-23 call gitversion.pm directly via
+# "perl -I$SCRIPT_DIR"; test 27 checks the wrapper.
 #
 # Tests:
 #   1.  --help exits 0 and prints usage
@@ -39,6 +39,9 @@
 #  25.  git log returns no output for file -> falls to not-in-git mtime path
 #  26.  Repo path containing a space (via .pm): SHA when clean, and
 #       "SHA ... edited" when the file has an uncommitted change
+#  27.  The wrapper accepts --local-change (as its usage message says)
+#  28.  --p4: a 'git show' which is killed by a signal, or which exits
+#       non-zero, is reported
 #
 
 set +x
@@ -605,6 +608,56 @@ else
 fi
 rm -rf "$BASE26"
 
+# ---------------------------------------------------------------------------
+# Test 27: the gitversion wrapper accepts --local-change - which its usage
+#   message advertises - and passes it on to the module
+# ---------------------------------------------------------------------------
+read -r REPO27 SHA27 <<< "$(make_one_commit_repo 'wrapper-local-change')"
+echo "modified" > "$REPO27/f.c"
+OUTPUT=$($GITVERSION --local-change "$REPO27/f.c" 2>&1)
+RC=$?
+rm -rf "$REPO27"
+if [ $RC -ne 0 ] ; then
+    fail "Test 27 wrapper --local-change: expected exit 0, got $RC; output: $OUTPUT"
+elif ! echo "$OUTPUT" | grep -qE "^SHA $SHA27 edited " ; then
+    fail "Test 27 wrapper --local-change: expected 'SHA <hash> edited <ts>', got: $OUTPUT"
+else
+    pass "Test 27: the wrapper accepts --local-change"
+fi
+
+# ---------------------------------------------------------------------------
+# Test 28: --p4 - a 'git show' which is killed by a signal or exits non-zero
+#   is reported.  A fake 'git' on PATH fails 'show'; everything else goes to
+#   the real git.
+# ---------------------------------------------------------------------------
+read -r REPO28 SHA28 <<< "$(make_one_commit_repo 'p4-show-fails')"
+REALGIT28=$(command -v git)
+FAKEGIT28=$(mktemp -d)
+cat > "$FAKEGIT28/git" <<EOF
+#!/bin/sh
+if [ "\$3" = show ] ; then
+    if [ -n "\$GV_SHOW_SIGNAL" ] ; then
+        kill -TERM \$\$
+    fi
+    exit 3
+fi
+exec $REALGIT28 "\$@"
+EOF
+chmod +x "$FAKEGIT28/git"
+OUT_SIG=$(PATH="$FAKEGIT28:$PATH" GV_SHOW_SIGNAL=1 $GITVERSION --p4 \
+          "$REPO28/f.c" 2>&1)
+RC_SIG=$?
+OUT_EXIT=$(PATH="$FAKEGIT28:$PATH" $GITVERSION --p4 "$REPO28/f.c" 2>&1)
+RC_EXIT=$?
+rm -rf "$REPO28" "$FAKEGIT28"
+if [ $RC_SIG -eq 0 ] || ! echo "$OUT_SIG" | grep -qF 'git show died from signal 15' ; then
+    fail "Test 28 git show signal: expected an error, got $RC_SIG; output: $OUT_SIG"
+elif [ $RC_EXIT -eq 0 ] || ! echo "$OUT_EXIT" | grep -qF 'git show exited with error 3' ; then
+    fail "Test 28 git show exit: expected an error, got $RC_EXIT; output: $OUT_EXIT"
+else
+    pass "Test 28: a failing 'git show' is reported"
+fi
+
 # ===========================================================================
 # Summary
 # ===========================================================================
@@ -618,7 +671,8 @@ fi
 
 if [ "x$COVER" != "x" ] && [ $LOCAL_COVERAGE == 1 ] ; then
     cover ${COVER_DB} > cover.log 2>&1
-    $PERL2LCOV_TOOL -o ${COVER_DB}/perlcov.info ${COVER_DB}
+    $PERL2LCOV_TOOL -o ${COVER_DB}/perlcov.info ${COVER_DB} \
+        --ignore unsupported,inconsistent
     $GENHTML_TOOL -o ${COVER_DB}/report ${COVER_DB}/perlcov.info --flat --show-navigation --branch
 fi
 

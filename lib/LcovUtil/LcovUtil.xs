@@ -711,22 +711,25 @@ static BranchElement* sv_to_branchelement(SV* sv) {
 }
 
 /* Returns true when this SV is a borrowed (non-owning) wrapper.
- * The lsb of the IV is set to 1 for borrowed wrappers. */
+ * The lsb of the IV is set to 1 for borrowed wrappers.
+ * The only callers of these are the DESTROY methods, whose invocant is always
+ * one of our blessed wrappers - a reference to an IV - so the guards below
+ * cannot fail. */
 static bool branchelement_is_borrowed(SV* sv) {
     if (!sv || !SvROK(sv))
-        return false;
+        return false;    /* LCOV_UNREACHABLE_LINE - see above */
     SV* inner = SvRV(sv);
     if (!SvIOK(inner))
-        return false;
+        return false;    /* LCOV_UNREACHABLE_LINE */
     return ((intptr_t)SvIV(inner) & 1) != 0;
 }
 
 static bool branchblock_is_borrowed(SV* sv) {
     if (!sv || !SvROK(sv))
-        return false;
+        return false;    /* LCOV_UNREACHABLE_LINE - see above */
     SV* inner = SvRV(sv);
     if (!SvIOK(inner))
-        return false;
+        return false;    /* LCOV_UNREACHABLE_LINE */
     return ((intptr_t)SvIV(inner) & 1) != 0;
 }
 
@@ -741,10 +744,10 @@ static BranchBlock* sv_to_branchblock(SV* sv) {
 
 static bool branchlocation_is_borrowed(SV* sv) {
     if (!sv || !SvROK(sv))
-        return false;
+        return false;    /* LCOV_UNREACHABLE_LINE - see above */
     SV* inner = SvRV(sv);
     if (!SvIOK(inner))
-        return false;
+        return false;    /* LCOV_UNREACHABLE_LINE */
     return ((intptr_t)SvIV(inner) & 1) != 0;
 }
 
@@ -805,8 +808,10 @@ static const char* iv_to_buf(IV v, char* buf, size_t bufsz, STRLEN& len)
 static const char* branch_id_text(SV* id, char* buf, size_t bufsz, STRLEN& len)
 {
     len = 0;
+    /* no caller passes an undefined ID:  the readers always have one, and the
+     * pure-Perl reference does not support it either */
     if (!SvOK(id))
-        return NULL;
+        return NULL;    /* LCOV_UNREACHABLE_LINE */
     if (SvIOK(id) && !SvPOK(id))
         return iv_to_buf(SvIVX(id), buf, bufsz, len);
     return SvPV(id, len);
@@ -879,8 +884,9 @@ static long long validate_taken(const char* id_text, STRLEN id_len,
                                 SV* taken_sv, bool& is_dash_out)
 {
     is_dash_out = false;
+    /* no caller passes an undefined count - see branch_id_text */
     if (!SvOK(taken_sv))
-        return 0;
+        return 0;    /* LCOV_UNREACHABLE_LINE */
 
     STRLEN      tlen = 0;
     const char* ts   = NULL;
@@ -5086,7 +5092,7 @@ new(klass, name, map, startLine, endLine)
     /* gcov gives the next line only the cleanup block that frees the memory
      * if the constructor throws, which it does only on std::bad_alloc */
     FunctionEntry* e =
-        new FunctionEntry(nameId, mw->map->file_id(), (int32_t)SvIV(startLine), /* LCOV_UNREACHABLE_LINE */
+        new FunctionEntry(nameId, mw->map->file_id(), (int32_t)SvIV(startLine), /* LCOV_EXCL_LINE */
                           SvOK(endLine) ? (int32_t)SvIV(endLine) : 0,
                           SvOK(endLine) ? true : false);
     e->addAliasCount(nameId, 0);   /* not hit, yet */

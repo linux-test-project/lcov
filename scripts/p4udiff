@@ -60,10 +60,12 @@ use constant {
 sub new
 {
     my ($class, $description) = @_;
+    # 'p4 opened' says 'default change' for the default changelist
     if ($description =~
-        m/([^#]+)#([0-9]+)\s+-\s+(\S+)\s+change\s+([0-9]+)\s+\(([^)]+)\).*$/) {
+        m/([^#]+)#([0-9]+)\s+-\s+(\S+)\s+(?:default\s+change|change\s+([0-9]+))\s+\(([^)]+)\).*$/
+    ) {
 
-        my $self = [$1, undef, $2, $3, $4, $5];
+        my $self = [$1, undef, $2, $3, defined($4) ? $4 : 'default', $5];
         my $name = $1;
         # '\Q...\E':  the depot path is a pathname, not a pattern - an
         #   unescaped '+' or '.' in it matched the wrong thing (or nothing)
@@ -97,12 +99,6 @@ sub action
 {
     my $self = shift;
     return $self->[ACTION];
-}
-
-sub changelist
-{
-    my $self = shift;
-    return $self->[CHANGELIST];
 }
 
 sub type
@@ -387,12 +383,14 @@ while (my $line = <HANDLE>) {
         # P4 path to file:
         # --- <filename>
         my $p4entry = $1;
-        die("unexpected entry $p4entry") unless exists($union{$p4entry});
-        delete $union{$p4entry};
-        $prev_filename = $1;
+        $prev_filename = $p4entry;
         # '\Q...\E' - see 'P4File::new'
         $prev_filename =~ s/\Q$depot_path\E/$sandbox_path/;
         if ($curr_files->include_me($p4entry)) {
+            # an excluded file was never put into the file lists - so it
+            #   is not in the union either:  check only the included ones
+            die("unexpected entry $p4entry") unless exists($union{$p4entry});
+            delete $union{$p4entry};
             print("--- $prev_filename\n");
             $skip = 0;
         } else {

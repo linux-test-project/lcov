@@ -1890,12 +1890,6 @@ sub new
     return $self;
 }
 
-sub label
-{
-    my $self = shift;
-    return $self->owner();
-}
-
 sub cb_type
 {
     my $self = shift;
@@ -1918,12 +1912,6 @@ sub owner
 {
     my $self = shift;
     return $self->[OWNER];
-}
-
-sub covType
-{
-    my $self = shift;
-    return $self->[TYPE];
 }
 
 package DateDetailCallback;
@@ -1959,34 +1947,16 @@ sub get
     return $summary->$covCount($key, 'age', $age);
 }
 
-sub label
-{
-    my $self = shift;
-    return $self->age();
-}
-
 sub cb_type
 {
     my $self = shift;
     return 'date';
 }
 
-sub age
-{
-    my $self = shift;
-    return $self->[AGE];
-}
-
 sub bin
 {
     my $self = shift;
     return $self->[BIN];
-}
-
-sub covType
-{
-    my $self = shift;
-    return $self->[TYPE];
 }
 
 package FileOrDirectoryCallback;
@@ -2339,36 +2309,6 @@ sub get
     return $self->[0]->get($key, $self->[1]);
 }
 
-sub owner
-{
-    my $self = shift;
-    # a call site is one line, so it has an owner - unlike a function, which
-    #   spans many lines with possibly many owners.
-    die("CovTypeSummaryCallback::owner not supported for " . $self->[1])
-        unless ($self->[1] == SummaryInfo::BRANCH_DATA ||
-                $self->[1] == SummaryInfo::CALLGRAPH_DATA ||
-                $self->[1] == SummaryInfo::MCDC_DATA);
-    return $self->[0]->owner();
-}
-
-sub age
-{
-    my $self = shift;
-    return $self->[0]->age();
-}
-
-sub bin
-{
-    my $self = shift;
-    return $self->[0]->bin();
-}
-
-sub covType
-{
-    my $self = shift;
-    return $self->[1];
-}
-
 package PrintCallback;
 # maintain some callback data from one line to the next
 
@@ -2576,17 +2516,12 @@ sub current
 {
     my ($self, $key) = @_;
 
-    if ($key eq 'tla') {
-        return $self->[TLA];
-    } elsif ($key eq 'owner') {
-        return $self->[OWNER];
-    } elsif ($key eq 'age') {
-        return $self->[AGE];
-    } else {
-        ($key eq 'dateBucket') or
-            die("unexpected key $key");
-        return SummaryInfo::findAgeBin($self->[AGE]);
-    }
+    # the only caller - the source line printer - asks for tla, owner and
+    #   age only
+    return $self->[TLA] if ($key eq 'tla');
+    return $self->[OWNER] if ($key eq 'owner');
+    die("unexpected key $key") unless ($key eq 'age');
+    return $self->[AGE];
 }
 
 sub nextOwner
@@ -2899,18 +2834,9 @@ sub to_list
             }
         }
     } else {
-        $branch = $self->current_branch();
-        if (defined($branch)) {
-            my @data;
-            push(@rtn, \@data);
-            foreach my $block ($branch->blocks()) {
-                foreach my $br (@{$block->elements()}) {
-                    push(@data, $br->count());
-                }
-            }
-        } else {
-            push(@rtn, undef);
-        }
+        # no branch data:  every line given current branch data is also
+        #   categorized - see _categorizeBranchCov - so has differential data
+        push(@rtn, undef);
     }
     return \@rtn;
 }
@@ -3002,11 +2928,9 @@ sub curr_count
             (!defined($self->[LINENO_CURRENT]) || $self->[LINENO_CURRENT] < 0));
     my $linecov = $self->[LINE_DATA];
     if (defined($inc)) {
-        if (defined($linecov->[LINE_CURRENT])) {
-            $linecov->[LINE_CURRENT] += $inc;
-        } else {
-            $linecov->[LINE_CURRENT] = $inc;  # first assignment; += undef warns
-        }
+        # each line is counted once - see _categorizeLineCov and
+        #   _categorizeFunctionCov
+        $linecov->[LINE_CURRENT] = $inc;
     }
     return $linecov->[LINE_CURRENT];
 }
@@ -3787,13 +3711,9 @@ sub _categorizeLineCov
             $lineCovCurrent->remove($line);
             next;
         }
-        my $linedata;
-        if (!exists($lineDataMap->{$line})) {
-            $linedata = LineData->new($type);
-            $lineDataMap->{$line} = $linedata;
-        } else {
-            $linedata = $lineDataMap->{$line};
-        }
+        # the map is new and the lines in it are unique
+        my $linedata = LineData->new($type);
+        $lineDataMap->{$line} = $linedata;
         # @todo support exclusion markers for linecov??
         my $val = $lineCovCurrent->value($line);
         $linedata->lineNo("current", $line, $filename);
@@ -3832,27 +3752,15 @@ sub _categorizeLineCov
     foreach my $line (sort keys %$lineDataMap) {
         my $linedata = $lineDataMap->{$line};
         my $tla;
+        # An inserted line is always in the 'current' data and a deleted one
+        #   always in the 'baseline' data:  only the walk of the current lines
+        #   above creates an 'insert' entry (the type of a baseline line is
+        #   never 'insert'), and it rejects 'delete' ones - so only the walk
+        #   of the baseline lines creates those.
         if ($linedata->type() == DiffMap::INSERT) {
-            if (!$linedata->in_curr()) {
-                # can get here if the 'diff' file is wrong with respect to
-                # baseline vs. current coverage data - e.g., showing that
-                # an unchanged line has a difference
-                lcovutil::ignorable_error($lcovutil::ERROR_INCONSISTENT_DATA,
-                    "$filename:$line: 'diff' data claims this line is inserted but it is not in 'current' coverage data"
-                );
-                next;
-            }
             $tla = ($linedata->curr_count() > 0) ? "GNC" : "UNC";
             print("  insert $line $tla\n") if ($verbose);
         } elsif ($linedata->type() == DiffMap::DELETE) {
-            if (!$linedata->in_base()) {
-                # similarly:  can get here if the diff vs baseline/current data
-                # is inconsistent.
-                lcovutil::ignorable_error($lcovutil::ERROR_INCONSISTENT_DATA,
-                    "$filename:$line: 'diff' data claims this line is deleted but it is not in 'baseline' coverage data"
-                );
-                next;
-            }
             $tla = ($linedata->base_count() > 0) ? "DCB" : "DUB";
             print("  delete $line $tla\n") if ($verbose);
         } else {
@@ -4669,18 +4577,11 @@ sub _categorizeFunctionCov
         }
 
         if ('UNK' eq $data->tla()) {
-            # there is a function here - but no line - manufacture some data
-            my $d = $categorized->hit();
-            my ($hit, $funcTla) = @$d;
+            # there is a function here - but no line - manufacture some data.
+            #   A line still 'UNK' has no line coverage data, so is neither
+            #   'in_base' nor 'in_curr':  there are no counts to set.
+            my $funcTla = $categorized->hit()->[1];
             $data->tla($funcTla);
-            if (defined($base) &&
-                $data->in_base()) {
-                $data->base_count($base->hit());
-            }
-            if (defined($curr) &&
-                $data->in_curr()) {
-                $data->curr_count($hit);
-            }
         }
     }
 }
@@ -5160,12 +5061,9 @@ sub findName
         my $l = length($p);
         if (length($f) > $l &&
             $p eq substr($f, 0, $l)) {
+            # (no alias lookup here:  alias keys are absolute paths)
             my $s = substr($f, $l);
-            if (exists($self->[LINEMAP]->{$s})) {
-                $f = $s;
-            } elsif (exists($self->[ALIASES]->{$s})) {
-                $f = $self->[ALIASES]->{$s};
-            }
+            $f = $s if (exists($self->[LINEMAP]->{$s}));
         }
     }
     return $f;
@@ -5381,36 +5279,20 @@ sub _findChunk
                             $mid == &$linearSearch());
                 return $chunk;
             }
-            # is it one side or the other?
+            # An insert chunk's OLD range (a delete chunk's NEW range) is
+            #   the last line of the chunk before it - see '_read_udiff' - so
+            #   the match is the previous chunk.
             die("unexpectedly at beginning") if $mid == 0;
             my $prev = $lineMap->[$mid - 1];
             my $pd   = $prev->[$vers];
-            if ($pd->[_END] >= $line) {
-                die("unexpected prev element")
-                    unless ($pd->[_START] <= $line &&
-                            $prev->[TYPE] != $notThis);
-                die("bad lookup 2")
-                    unless (!$lcovutil::debug ||
-                            $mid - 1 == &$linearSearch());
-                return $prev;
-            }
-            if ($mid == $#$lineMap) {
-                # we are at last element
-                die("wrong place")
-                    unless (!$lcovutil::debug ||
-                            &$linearSearch() == $#$lineMap + 1);
-                return undef;
-            }
-            my $next = $lineMap->[$mid + 1];
-            my $nd   = $next->[$vers];
-            die("expected 'next' to match but did not")
-                unless ($nd->[_START] <= $line &&
-                        $nd->[_END] >= $line &&
-                        $next->[TYPE] != $notThis);
-            die("bad lookup 3")
+            die("unexpected prev element")
+                unless ($pd->[_START] <= $line &&
+                        $pd->[_END] >= $line &&
+                        $prev->[TYPE] != $notThis);
+            die("bad lookup 2")
                 unless (!$lcovutil::debug ||
                         $mid - 1 == &$linearSearch());
-            return $next;
+            return $prev;
         }
         my $diff = $max - $min;
         if ($diff <= 1) {
@@ -5430,19 +5312,10 @@ sub _findChunk
                         $mid == &$linearSearch());
             return $chunk;
         }
-        if ($mid <= $#$lineMap) {
-            # we aren't at the last element in the list
-            my $next = $lineMap->[$mid + 1];
-            my $nd   = $next->[$vers];
-            if ($nd->[_START] <= $line &&
-                $nd->[_END] >= $line &&
-                $next->[TYPE] != $notThis) {
-                die("wrong lookup")
-                    unless (!$lcovutil::debug ||
-                            $mid + 1 == &$linearSearch());
-                return $next;
-            }
-        }
+        # else: the closest chunk is one of the other kind.  That can only
+        #   be the last chunk of a malformed diff (a hunk header which moves
+        #   the 'NEW' end of a delete chunk) - otherwise the chunk before it
+        #   ends on this line, and the search would have found that one.
     }
     die("didn't find element for $filename:$line: $#$lineMap")
         unless (!$lcovutil::debug ||
@@ -5597,21 +5470,6 @@ sub files
 {
     my $self = shift;
     return keys(%{$self->[FILEMAP]});
-}
-
-sub dump_map
-{
-    my $self = shift;
-    foreach my $file (keys %{$self->[FILEMAP]}) {
-        my $currfile =
-            defined($self->[FILEMAP]->{$file}) ? $self->[FILEMAP]->{$file} :
-            "[deleted]";
-        printf("In $file (was: $currfile):\n");
-        foreach my $chunk (@{$self->[LINEMAP]->{$file}}) {
-            _printChunk($chunk);
-        }
-    }
-    return $self;
 }
 
 sub check_version_match
@@ -6016,9 +5874,12 @@ sub _read_udiff
                                       $chunk->[NEW]->[_END] + 1);
                     }
                 }
-                # "END" will be incremented on content lines
-                $chunk->[OLD]->[_END] = $1 - 1;
-                $chunk->[NEW]->[_END] = $3 - 1;
+                # "END" will be incremented on content lines.  A range whose
+                #   count is 0 ('@@ -5,0 +6,2 @@', as 'diff -U0' writes an
+                #   insertion or a deletion) names the line *after which* the
+                #   change is, rather than its first line
+                $chunk->[OLD]->[_END] = (defined($2) && 0 == $2) ? $1 : $1 - 1;
+                $chunk->[NEW]->[_END] = (defined($4) && 0 == $4) ? $3 : $3 - 1;
                 # an omitted count means 1 - and 0 is a legal count ('@@ -0,0
                 #   +1,3 @@' for a created file), so the default has to be
                 #   applied on 'defined', not on truth
@@ -6703,8 +6564,10 @@ sub simplify
     $self->[INTERESTING_LINES] = undef;
 
     my %keep;
-    # keep the first line in each date bin..
-    for (my $bin = 0; $bin <= $#ageGroupHeader; ++$bin) {
+    # keep the first line in each date bin..  if this file has dates at all:
+    #   one which was not annotated (its annotate script failed) is in none
+    my $lastBin = $self->isProjectFile() ? $#ageGroupHeader : -1;
+    for (my $bin = 0; $bin <= $lastBin; ++$bin) {
         foreach my $tla (keys %{$self->[LINE_CATEGORIES]}) {
             # at least for the moment, skip deleted lines
             next if exists($SummaryInfo::deletedTla{$tla});
@@ -7217,7 +7080,8 @@ sub _countLineTlaData
         #   or some branch coverage line number turns out not to be an
         #   executable source code line.
         #   Every coverpoint kind now categorizes a line it creates (see the
-        #   'UNK' checks in the _categorize* methods).
+        #   'UNK' checks in the _categorize* methods), so this is a guard
+        #   against a new kind which does not.
         # LCOV_UNREACHABLE_START
         lcovutil::ignorable_error($lcovutil::ERROR_UNKNOWN_CATEGORY,
                "unexpected category $tla for line " . $self->path() . ":$line");
@@ -7598,9 +7462,13 @@ sub nextTlaGroup
     #  undef = nextTlaGroup('CBC', 13) : no following group
     my ($self, $tla, $after) = @_;
     if (!exists($SummaryInfo::tlaLocation{$tla})) {
+        # the callers pass only the categories of the summary table, which
+        #   are the keys of %SummaryInfo::tlaLocation
+        # LCOV_UNREACHABLE_START
         lcovutil::ignorable_error($lcovutil::ERROR_UNKNOWN_CATEGORY,
                                   "unknown linecov TLA '$tla'");
         return undef;
+        # LCOV_UNREACHABLE_STOP
     }
 
     # note that the "$self->line(...)" argument is 1-based (not zero-base)
@@ -7637,9 +7505,12 @@ sub nextCategoryTlaGroup
     # report and go the next branch, even if it is on the adjacent line
     my ($type, $category, $self, $tla, $after) = @_;
     if (!exists($SummaryInfo::tlaLocation{$tla})) {
+        # see 'nextTlaGroup'
+        # LCOV_UNREACHABLE_START
         lcovutil::ignorable_error($lcovutil::ERROR_UNKNOWN_CATEGORY,
                                   "unknown $type TLA '$tla'");
         return undef;
+        # LCOV_UNREACHABLE_STOP
     }
     die("no $type data for TLA '$tla'")
         unless exists($self->[$category]->{$tla});
@@ -7670,9 +7541,12 @@ sub nextInDateBin
     my ($self, $dateBin, $tla, $after) = @_;
 
     if (!exists($SummaryInfo::tlaLocation{$tla})) {
+        # see 'nextTlaGroup'
+        # LCOV_UNREACHABLE_START
         lcovutil::ignorable_error($lcovutil::ERROR_UNKNOWN_CATEGORY,
                                   "unknown linecov TLA '$tla'");
         return undef;
+        # LCOV_UNREACHABLE_STOP
     }
     $dateBin <= $#SummaryInfo::ageGroupHeader or
         die("unexpected age group $dateBin");
@@ -7686,14 +7560,6 @@ sub nextInDateBin
         for ($line = $after + 1; $line <= $lastline; ++$line) {
             my $t = $self->line($line)->tla();
             my $a = $self->attribution($line)->age();
-            if (!defined($a)) {
-                lcovutil::ignorable_error($lcovutil::ERROR_UNMAPPED_LINE,
-                            "no age data for line:$line, file:" . $self->path())
-                    if (!$lcovutil::warn_once_per_file ||
-                        lcovutil::warn_once($lcovutil::ERROR_UNMAPPED_LINE,
-                                            $self->path()));
-                return undef;
-            }
             last
                 if (defined($t) &&
                     ($t ne $tla ||
@@ -7719,15 +7585,7 @@ sub nextInDateBin
                                         $self->path()));
             return undef;
         }
-        my $a = $self->attribution($line)->age();
-        if (!defined($a)) {
-            lcovutil::ignorable_error($lcovutil::ERROR_UNMAPPED_LINE,
-                            "no age data for line:$line, file:" . $self->path())
-                if (!$lcovutil::warn_once_per_file ||
-                    lcovutil::warn_once($lcovutil::ERROR_UNMAPPED_LINE,
-                                        $self->path()));
-            return undef;
-        }
+        my $a   = $self->attribution($line)->age();
         my $bin = SummaryInfo::findAgeBin($a);
         if ($bin == $dateBin) {
             my $t = $l->tla();
@@ -7744,9 +7602,12 @@ sub nextInOwnerBin
     my ($self, $owner, $tla, $after) = @_;
 
     if (!exists($SummaryInfo::tlaLocation{$tla})) {
+        # see 'nextTlaGroup'
+        # LCOV_UNREACHABLE_START
         lcovutil::ignorable_error($lcovutil::ERROR_UNKNOWN_CATEGORY,
                                   "unknown linecov TLA '$tla'");
         return undef;
+        # LCOV_UNREACHABLE_STOP
     }
     unless (exists($self->[LINE_OWNERS]->{$owner}) &&
             exists($self->[LINE_OWNERS]->{$owner}->{$tla})) {
@@ -7777,14 +7638,6 @@ sub nextInOwnerBin
             }
             my $t = $l->tla();
             my $o = $self->attribution($line)->owner();
-            if (!defined($o)) {
-                lcovutil::ignorable_error($lcovutil::ERROR_UNMAPPED_LINE,
-                          "no owner data for line:$line, file:" . $self->path())
-                    if (!$lcovutil::warn_once_per_file ||
-                        lcovutil::warn_once($lcovutil::ERROR_UNMAPPED_LINE,
-                                            $self->path()));
-                return undef;
-            }
             last
                 if (defined($t) &&
                     ($t ne $tla ||
@@ -7804,9 +7657,12 @@ sub nextCategoryInDateBin
     my ($type, $category, $self, $dateBin, $tla, $after) = @_;
 
     if (!exists($SummaryInfo::tlaLocation{$tla})) {
+        # see 'nextTlaGroup'
+        # LCOV_UNREACHABLE_START
         lcovutil::ignorable_error($lcovutil::ERROR_UNKNOWN_CATEGORY,
                                   "unknown $type TLA '$tla'");
         return undef;
+        # LCOV_UNREACHABLE_STOP
     }
     $dateBin <= $#SummaryInfo::ageGroupHeader or
         die("unexpected age group $dateBin");
@@ -7833,15 +7689,7 @@ sub nextCategoryInDateBin
                                         $self->path()));
             next;
         }
-        my $a = $self->attribution($line)->age();
-        if (!defined($a)) {
-            lcovutil::ignorable_error($lcovutil::ERROR_UNMAPPED_LINE,
-                            "no age data for line:$line, file:" . $self->path())
-                if (!$lcovutil::warn_once_per_file ||
-                    lcovutil::warn_once($lcovutil::ERROR_UNMAPPED_LINE,
-                                        $self->path()));
-            return undef;
-        }
+        my $a   = $self->attribution($line)->age();
         my $bin = SummaryInfo::findAgeBin($a);
         if ($bin == $dateBin) {
             return $line;
@@ -7871,9 +7719,12 @@ sub nextCategoryInOwnerBin
     my ($type, $category, $self, $owner, $tla, $after) = @_;
 
     if (!exists($SummaryInfo::tlaLocation{$tla})) {
+        # see 'nextTlaGroup'
+        # LCOV_UNREACHABLE_START
         lcovutil::ignorable_error($lcovutil::ERROR_UNKNOWN_CATEGORY,
                                   "unknown $type TLA '$tla'");
         return undef;
+        # LCOV_UNREACHABLE_STOP
     }
 
     # note that the "$self->line(...)" argument is 1-based (not zero-base)
@@ -8080,7 +7931,13 @@ sub _load
         );
     }
     $self->_bare_load($path);
-    $self->_synthesize($fileCovInfo, defined($SourceFile::annotateCallback));
+    # We are here because there is no annotation for this file:  no annotate
+    #   script, or it failed (and that was ignored).  So the lines synthesized
+    #   past the end of a too-short file are not annotated either:  a file
+    #   whose real lines have no owner or date but whose fake ones do is a
+    #   'project file' with unattributed lines, which the date and owner
+    #   navigation cannot handle.
+    $self->_synthesize($fileCovInfo, 0);
     my $end = Time::HiRes::gettimeofday();
     $lcovutil::profileData{load}{$self->path()} = $end - $begin;
     return $self;
@@ -8297,12 +8154,6 @@ sub new
     my $self = [$testcaseCounts, $fileDetails, \%tlaData, $covtype];
     bless $self, $class;
     return $self;
-}
-
-sub covtype
-{
-    my $self = shift;
-    return $self->[3];
 }
 
 sub count
@@ -8885,20 +8736,10 @@ sub _segment_worklist
            scalar(@{$self->[JOBS]}) <= $nCores) {
         # How many tasks go in this segment?  Normally $tasksPerCore, but a
         #  file flagged 'dedicated' (worklist tuple index [5]) gets a segment
-        #  to itself: if the next task is dedicated, take just it; otherwise
-        #  take a normal batch but stop before the first dedicated task so it
-        #  starts a fresh segment.
-        my $batch = $tasksPerCore;
-        if ($worklist->[0]->[5]) {
-            $batch = 1;
-        } else {
-            for (my $i = 1; $i < $batch && $i < scalar(@$worklist); ++$i) {
-                if ($worklist->[$i]->[5]) {
-                    $batch = $i;
-                    last;
-                }
-            }
-        }
+        #  to itself.  The dedicated files are queued ahead of all other
+        #  tasks (see the '@fileOrder' construction), so a normal batch never
+        #  reaches one.
+        my $batch = $worklist->[0]->[5] ? 1 : $tasksPerCore;
         my @jobs;
         push(@{$self->[JOBS]}, [\@jobs, $segmentID++]);
         foreach my $task (splice(@$worklist, 0, $batch)) {
@@ -8984,9 +8825,9 @@ sub compute
                      return $weight;
                  },
                  remaining => sub {
-                     # not covered:  the memory throttle's wait message is the
-                     #   only caller - see the note on 'remaining' and
-                     #   'childFailMessage' in lcovutil::ForkManager
+                     # the memory throttle's wait message is the only caller -
+                     #   see the note on 'remaining' and 'childFailMessage' in
+                     #   lcovutil::ForkManager
                      return scalar(@$worklist) + scalar(keys(%$pending));
                  },
                  # 'next' is the framework's dispatch loop, which this
@@ -9042,8 +8883,7 @@ sub compute
                          "unable to deserialize $ctx->{dumpfile}: $ctx->{error}";
                  },
                  childFailMessage => sub {
-                     # also not covered:  a segment child which returns
-                     #   non-zero and still leaves a readable dump - see note
+                     # a segment child which returns non-zero - see the note
                      #   in lcovutil::ForkManager
                      my $ctx = shift;
                      my $msg = 'compute job ' . $ctx->{id};
@@ -13836,16 +13676,10 @@ sub write_file_table_entry(*$$@)
     my $suppressFileHref =
         $main::no_sourceview && $fileSummary->type() eq 'file';
     if ($is_secondary == 2) {
-        if (defined($page_link) &&
-            $page_link ne "") {
-            # could use $fileSummary->name() in the popup
-            $source_link =
-                $suppressFileHref ? $obj_name :
-                ("<a href=\"$page_link\" title=\"Click to go to " .
-                 $fileSummary->type() .
-                 " $full_path\">$obj_name</a>");
-        } elsif (defined($file_link) &&
-                 $file_link ne "") {
+        # the only 'is_secondary == 2' caller - the elided-header owner rows
+        #   of the directory table - passes no page link
+        if (defined($file_link) &&
+            $file_link ne "") {
             my $target = File::Basename::basename($fileSummary->name());
             if ($main::flat) {
                 $target =
@@ -15198,33 +15032,22 @@ sub write_source_line(*$$$$$$$)
 
                 #$html .= "<span class=\"missBins\">";
                 if ("" ne $source_format) {
-                    OWNER: {
-                        if (!defined($src_owner) || !defined($src_age)) {
-                            # maybe this should be a different error type?
-                            lcovutil::ignorable_error(
-                                      $lcovutil::ERROR_UNMAPPED_LINE,
-                                      "undefined owner/age for $bucket $line " .
-                                          $sourceDetail->path());
-                            last OWNER;
-                        }
-                        # add a 'title="tooltip"' popup - to give owner, date, etc
-                        #   (the owner name is escaped:  see the per-line tooltip)
-                        my $who = escape_html($src_owner);
-                        my $title =
-                            'span title="' . $who . " $src_age days ago";
-                        if (defined($main::show_dateBins)) {
-                            my $bin = SummaryInfo::findAgeBin($src_age);
-                            $title .=
-                                " (bin $bin: " .
-                                $SummaryInfo::ageGroupHeader[$bin] . ")";
-                        }
-                        $title .= "\"";
-                        $span = $source_format;
-                        $span =~ s/span/$title/;
-                        $endspan = "</span>";
+                    # add a 'title="tooltip"' popup - to give owner, date, etc
+                    #   (the owner name is escaped:  see the per-line tooltip)
+                    my $who   = escape_html($src_owner);
+                    my $title = 'span title="' . $who . " $src_age days ago";
+                    if (defined($main::show_dateBins)) {
+                        my $bin = SummaryInfo::findAgeBin($src_age);
+                        $title .=
+                            " (bin $bin: " .
+                            $SummaryInfo::ageGroupHeader[$bin] . ")";
                     }
+                    $title .= "\"";
+                    $span = $source_format;
+                    $span =~ s/span/$title/;
+                    $endspan = "</span>";
                 }
-            }    # OWNER block
+            }
 
             # determine if this line is going to be the target of a 'date', 'owner'
             # or TLA navigation href.
@@ -17005,8 +16828,9 @@ sub write_file_table(*$$$$$$$)
         $hasFunctionData && 'owner' eq $primary_key;
     my $includeFunctionColumns =
         $hasFunctionData && !$elidedFunctionColumnsForOwner;
-    # ..and call sites, which - unlike functions - do have an owner.  See
-    #   'CovTypeSummaryCallback::owner'
+    # ..and call sites, which - unlike functions - do have an owner:  a call
+    #   site is one line, while a function spans many lines with possibly many
+    #   owners
     my $hasCallgraphData =
         $lcovutil::callgraph_coverage && 0 != $dirSummary->callgraph_found();
 
