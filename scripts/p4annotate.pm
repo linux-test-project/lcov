@@ -122,8 +122,13 @@ sub annotate_callback
     my ($self, $pathname, $computed_version) = @_;
 
     if (-e $pathname && -l $pathname) {
-        $pathname = File::Spec->catfile(File::Basename::dirname($pathname),
-                                        readlink($pathname));
+        # an absolute link target replaces the directory, and an absolute
+        #   path stays absolute after the '.'/'..' cleanup below
+        my $target = readlink($pathname);
+        $pathname =
+            File::Spec->file_name_is_absolute($target) ? $target :
+            File::Spec->catfile(File::Basename::dirname($pathname), $target);
+        my $root = File::Spec->file_name_is_absolute($pathname) ? '/' : '';
         my @c;
         foreach my $component (split(m@/@, $pathname)) {
             next unless length($component);
@@ -131,7 +136,7 @@ sub annotate_callback
             if ($component eq "..") { pop @c; next }
             push @c, $component;
         }
-        $pathname = File::Spec->catfile(@c);
+        $pathname = $root . File::Spec->catfile(@c);
     }
 
     my $null = File::Spec->devnull();    # more portable

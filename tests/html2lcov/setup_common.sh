@@ -86,6 +86,9 @@
 #       store what it computed, and a fork() which fails.  In every case the
 #       chunk is requeued and the run produces exactly what the un-injected run
 #       produced (see tests/lcov/parallel_fail for the injection mechanism).
+#       Also a child which dumps its data and then exits non-zero (an error;
+#       with '--ignore child' the data is still merged), and a memory throttle
+#       forced to wait for a running child (LCOV_FORCE_THROTTLE_WAIT).
 #   27. 'diff' killed by a signal (as opposed to scenario 15, where it exits
 #       with an error status):  a signalled child's exit field is zero, so this
 #       has to be recognised from the signal number or it reads as success and

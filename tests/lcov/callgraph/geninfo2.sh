@@ -33,7 +33,7 @@ if [ "x$COVER" != "x" ] ; then
         /*) ;;
         *)  COVER_DB="$SRCDIR/$COVER_DB"
             export PYCOV_DB="${COVER_DB}_py"
-            PERL_COVER_ARGS="-MDevel::Cover=-db,${COVER_DB},-coverage,statement,branch,condition,subroutine,-silent,1 "
+            PERL_COVER_ARGS="$(perl_cover_args ${COVER_DB}) "
             COVER="perl $PERL_COVER_ARGS"
             ;;
     esac
@@ -583,9 +583,9 @@ fi
 
 cd $SRCDIR
 if [ "x$COVER" != "x" ] && [ $LOCAL_COVERAGE == 1 ] ; then
-    cover $COVER_DB > cover.log 2>&1
-    ${LCOV_HOME}/bin/perl2lcov -o perlcov.info --test-name geninfo2 \
-        --version-script $GET_VERSION $COVER_DB \
+    rm -f cover.log
+    perl_cover_info perlcov.info $COVER_DB --test-name geninfo2 \
+        --version-script $GET_VERSION \
         --ignore inconsistent,range,unsupported
     echo "see 'perlcov.info'"
 fi

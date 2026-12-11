@@ -22,6 +22,10 @@
 # Test  40:    path containing a space reaches p4 as one argument
 # Test  41:    a failing 'p4 diff' is reported as such, and names that command
 # Test  42:    a failing 'p4 annotate' is reported through the exit status
+# Test  43:    a symlinked source file:  p4 is asked about the link target,
+#              for an absolute target and for a relative one with '..'
+# Test  44:    module form ('p4annotate.pm,--bogus'):  new() returns undef
+# Test  45:    'p4annotate --help' prints usage and exits 0
 #
 
 set +x
@@ -1418,6 +1422,68 @@ else
     pass "Test 42: a failing 'p4 annotate' is reported through the exit status"
 fi
 
+# ---------------------------------------------------------------------------
+# Test 43: a symlinked source file - p4 is asked about the file the link
+#   points to.  An absolute link target used to be appended to the link's
+#   directory, and the resolved path lost its leading '/'.
+# ---------------------------------------------------------------------------
+export P4MOCK_FILES="not_in_p4"
+unset P4MOCK_HAVE P4MOCK_OPENED P4MOCK_DIFF P4MOCK_ANNOTATE
+ARGVLOG43=$(mktemp)
+export P4MOCK_ARGV="$ARGVLOG43"
+# abs_link.c -> $SL43/real.c (absolute target), rel_link.c -> a/b/../../real.c
+SL43=$(mktemp -d)
+mkdir -p "$SL43/a/b"
+printf 'test content line 1\ntest content line 2\n' > "$SL43/real.c"
+ln -s "$SL43/real.c" "$SL43/abs_link.c"
+ln -s a/b/../../real.c "$SL43/rel_link.c"
+run_p4annotate "$SL43/abs_link.c"
+RC_ABS=$RC
+OUT_ABS=$OUTPUT
+run_p4annotate "$SL43/rel_link.c"
+RC_REL=$RC
+unset P4MOCK_ARGV P4MOCK_FILES
+if [ $RC_ABS -ne 0 -o $RC_REL -ne 0 ] ; then
+    fail "Test 43 symlink: expected exit 0, got $RC_ABS/$RC_REL; output: $OUT_ABS $OUTPUT"
+elif [ 2 != $(grep -cxF "files|$SL43/real.c" "$ARGVLOG43") ] ; then
+    fail "Test 43 symlink: p4 was not asked about '$SL43/real.c' twice; got: $(cat $ARGVLOG43)"
+elif ! echo "$OUTPUT" | grep -q '^NONE|.*|test content line 2$' ; then
+    fail "Test 43 symlink: expected the target's content; got: $OUTPUT"
+else
+    pass "Test 43: a symlinked source file is resolved to its target"
+fi
+rm -rf "$ARGVLOG43" "$SL43"
+
+# ---------------------------------------------------------------------------
+# Test 44: module form with a bad argument - new() is not standalone, so it
+#   prints the usage and returns undef rather than exiting
+# ---------------------------------------------------------------------------
+OUTPUT=$($PERL -I"${SCRIPT_DIR}" -e \
+    'use p4annotate; my $r = p4annotate->new("p4annotate.pm", "--bogus"); print(defined($r) ? "defined\n" : "undef\n");' \
+    2>&1)
+RC=$?
+if [ $RC -ne 0 ] ; then
+    fail "Test 44 module bad arg: expected exit 0, got $RC; output: $OUTPUT"
+elif ! echo "$OUTPUT" | grep -qx 'undef' ; then
+    fail "Test 44 module bad arg: expected undef; got: $OUTPUT"
+elif ! echo "$OUTPUT" | grep -q 'usage:' ; then
+    fail "Test 44 module bad arg: expected usage; got: $OUTPUT"
+else
+    pass "Test 44: module form with a bad argument returns undef"
+fi
+
+# ---------------------------------------------------------------------------
+# Test 45: 'p4annotate --help' - usage, exit 0
+# ---------------------------------------------------------------------------
+run_p4annotate --help
+if [ $RC -ne 0 ] ; then
+    fail "Test 45 --help: expected exit 0, got $RC; output: $OUTPUT"
+elif ! echo "$OUTPUT" | grep -q '^usage: p4annotate ' ; then
+    fail "Test 45 --help: expected usage; got: $OUTPUT"
+else
+    pass "Test 45: p4annotate --help prints usage"
+fi
+
 # ===========================================================================
 # Summary
 # ===========================================================================
@@ -1431,7 +1497,8 @@ fi
 
 if [ "x$COVER" != "x" ] && [ $LOCAL_COVERAGE == 1 ] ; then
     cover ${COVER_DB} > cover.log 2>&1
-    $PERL2LCOV_TOOL -o ${COVER_DB}/perlcov.info ${COVER_DB}
+    $PERL2LCOV_TOOL -o ${COVER_DB}/perlcov.info ${COVER_DB} \
+        --ignore unsupported,inconsistent
     $GENHTML_TOOL -o ${COVER_DB}/report ${COVER_DB}/perlcov.info --flat --show-navigation --branch
 fi
 

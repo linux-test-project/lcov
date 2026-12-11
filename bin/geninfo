@@ -153,7 +153,6 @@ sub print_usage(*);
 sub gen_info(@);
 sub process_dafile($$$$);
 sub match_filename($@);
-sub solve_ambiguous_match($$$);
 sub split_filename($);
 sub solve_relative_path($$);
 sub compute_internal_directories(@);
@@ -184,16 +183,15 @@ sub some_locations($);
 sub pairing_file_key($);
 sub join_call_sites($$$);
 sub graph_error($$);
-sub graph_read(*$;$$);
+sub graph_read(*$;$);
 sub graph_skip(*$;$);
 sub uniq(@);
 sub sort_uniq(@);
 sub graph_cleanup($);
-sub graph_find_base($);
-sub graph_from_bb($$$$);
+sub graph_from_bb($$$);
 sub graph_add_order($$$);
-sub read_gcno_word(*;$$);
-sub read_gcno_value(*$;$$);
+sub read_gcno_word(*;$);
+sub read_gcno_value(*$;$);
 sub read_gcno_string(*$);
 sub read_gcno_lines_record(*$$$$$$);
 sub read_gcno_function_record(*$$$$$);
@@ -673,10 +671,13 @@ lcovutil::save_profile(
      (defined($output_filename) && '-' ne $output_filename) ? $output_filename :
          "geninfo");
 
-# exit with non-zero status if --keep-going and some errors detected
+# exit with non-zero status if --keep-going and some errors detected - or if
+#   nothing was written:  no merged data to write to the '-o' file, or, with
+#   no '-o', not a single per-data-file '.info'.  A run without '-o' never has
+#   merged data, so testing that alone made every such run fail
 $exit_code = 1
     if (0 == $exit_code &&
-        (!(defined($trace_data) && $single_file) ||
+        (($single_file ? !defined($trace_data) : 0 == $files_created) ||
          lcovutil::saw_error()));
 # Drop our reference to the child data directory first:  'File::Temp' removes
 #   it from its destructor, and 'temp_cleanup' can only take the parent away
@@ -1510,6 +1511,12 @@ sub gen_info(@)
              merge => sub {
                  my ($chunk, $chunkId, $payload, $ctx) = @_;
                  my ($childInfo, $buildDirCounts, $counts) = @$payload;
+                 # every child which dumps hands back its counts:  data
+                 #   without them is not something we can use, and merging
+                 #   it anyway would drop the chunk's files without a word
+                 die("malformed data for chunk $chunkId\n")
+                     unless ('ARRAY' eq ref($counts) &&
+                             'ARRAY' eq ref($buildDirCounts));
                  $files_created  += $counts->[0];
                  $processedFiles += $counts->[1];
                  my $childFinish = $counts->[2];
@@ -1604,7 +1611,6 @@ sub process_dafile($$$$)
     my $object_dir;         # Directory containing all object files
     my $source_filename;    # Name of a source code file
     my $gcov_file;          # Name of a .gcov file
-    my @gcov_content;       # Content of a .gcov file
     my @matches;            # List of absolute paths matching filename
     my $base_dir;           # Base directory for current file
 
@@ -1631,6 +1637,19 @@ sub process_dafile($$$$)
 
     # Construct name of graph file
     $bb_filename = solve_relative_path($cwd, $gcno_file);
+
+    # same check (and error type) as process_intermediate:  a missing or
+    #   dangling .gcno is a 'path' error rather than a 'graph' one
+    foreach my $f ($da_filename, $bb_filename) {
+        # 'abs_path' of a dangling link is undef
+        my $p = -l $f ? Cwd::abs_path($f) : $f;
+        if (!defined($p) || !-r $p) {
+            lcovutil::ignorable_error($lcovutil::ERROR_PATH,
+                                      "$f does not exist/is not readable!");
+            chdir($cwd) or die("can't cd back to $cwd: $!");
+            return undef;
+        }
+    }
 
     # Find out the real location of graph file in case we're just looking at
     # a link
@@ -1748,7 +1767,7 @@ sub process_dafile($$$$)
         GCOV_FILE_LOOP: {
             next unless -f $gcov_file;    # skip if we didn't copy it over
 
-            my ($source, $object) = read_gcov_header($gcov_file);
+            my $source = read_gcov_header($gcov_file);
             if (!defined($source)) {
                 # Derive source file name from gcov file name if
                 # header format could not be parsed
@@ -1772,15 +1791,18 @@ sub process_dafile($$$$)
                 unlink($gcov_file) unless $lcovutil::preserve_intermediates;
                 next;
             }
-            if (scalar(@matches) == 1) {
-                # Just one match
-                $source_filename = $matches[0];
-            } else {
-                # Try to solve the ambiguity
-                $source_filename =
-                    solve_ambiguous_match($gcov_file, \@matches,
-                                          \@gcov_content);
+            if (scalar(@matches) != 1) {
+                # a source name relative to a relative base directory can match
+                #   more than one entry
+                my $msg =
+                    "ambiguous entries for $gcov_file in " .
+                    "$graph_file_extension file: " .
+                    join(', ', sort @matches);
+                lcovutil::ignorable_error($lcovutil::ERROR_MISMATCH, $msg);
+                unlink($gcov_file) unless $lcovutil::preserve_intermediates;
+                next;
             }
+            $source_filename = $matches[0];
             $source_filename =
                 ReadCurrentSource::resolve_path($source_filename, 1);
 
@@ -2032,55 +2054,6 @@ sub match_filename($@)
 }
 
 #
-# solve_ambiguous_match(rel_filename, matches_ref, gcov_content_ref)
-#
-# Try to solve ambiguous matches of mapping (gcov file) -> (source code) file
-# by comparing source code provided in the GCOV file with that of the files
-# in MATCHES. REL_FILENAME identifies the relative filename of the gcov
-# file.
-#
-# Return the one real match or die if there is none.
-#
-
-sub solve_ambiguous_match($$$)
-{
-    my $rel_name = $_[0];
-    my $matches  = $_[1];
-    my $content  = $_[2];
-    local *SOURCE;
-
-    # Check the list of matches
-    foreach my $filename (@$matches) {
-
-        # Compare file contents
-        open(SOURCE, "<", $filename) or
-            die("cannot read $filename: $!\n");
-
-        my $no_match = 0;
-        for (my $index = 2; <SOURCE>; $index += 3) {
-            chomp;
-
-            # Also remove CR from line-end
-            s/\015$//;
-
-            if ($_ ne $content->[$index]) {
-                $no_match = 1;
-                last;
-            }
-        }
-
-        close(SOURCE) or die("unable to close $filename: $!\n");
-
-        if (!$no_match) {
-            info("Solved source file ambiguity for $rel_name\n");
-            return $filename;
-        }
-    }
-
-    die("could not match gcov data for $rel_name!\n");
-}
-
-#
 # split_filename(filename)
 #
 # Return (path, filename, extension) for a given FILENAME.
@@ -2099,28 +2072,21 @@ sub split_filename($)
 #
 # read_gcov_header(gcov_filename)
 #
-# Parse file GCOV_FILENAME and return a list containing the following
-# information:
-#
-#   (source, object)
-#
-# where:
-#
-# source: complete relative path of the source code file (gcc >= 3.3 only)
-# object: name of associated graph file
-#
-# Die on error.
+# Parse file GCOV_FILENAME and return the complete relative path of the
+# source code file, from its 'Source:' header entry - or undef if there is
+# none.
+# (gcov before 3.4 also wrote an 'Object:' entry, which no supported gcov
+# does.)
 #
 
 sub read_gcov_header($)
 {
     my $source;
-    my $object;
     local *INPUT;
 
     if (!open(INPUT, "<", $_[0])) {
         ignorable_error($ERROR_GCOV, "cannot read $_[0]: $!");
-        return (undef, undef);
+        return undef;
     }
 
     while (<INPUT>) {
@@ -2132,9 +2098,6 @@ sub read_gcov_header($)
         if (/^\s+-:\s+0:Source:(.*)$/) {
             # Source: header entry
             $source = $1;
-        } elsif (/^\s+-:\s+0:Object:(.*)$/) {
-            # Object: header entry
-            $object = $1;
         } else {
             last;
         }
@@ -2142,7 +2105,7 @@ sub read_gcov_header($)
 
     close(INPUT) or die("unable to close $_[0]: $!\n");
 
-    return ($source, $object);
+    return $source;
 }
 
 #
@@ -2472,10 +2435,9 @@ sub read_gcov_file($$$$$)
                     unless $count == 0;
             }
             # <exec count>:<line number>:<source code>
-            if ($line eq "0") {
-                # Extra data
-                next;
-            } elsif ($count eq "-") {
+            #   The extra data on line 0 was skipped above:  no line is
+            #   after '$prevLine' unless it is greater than 0
+            if ($count eq "-") {
                 # Uninstrumented line
                 next;
             } else {
@@ -2560,7 +2522,7 @@ sub read_intermediate_json($$$)
     # Workaround for bug in MSYS GCC 9.x that encodes \ as \n in gcov JSON
     # output
     if ($^O eq "msys" && $$basedir_ref =~ /\n/) {
-        $$basedir_ref =~ s#\n#/#g;
+        $$basedir_ref =~ s#\n#/#g;    # LCOV_EXCL_LINE - MSYS only
     }
 
     for my $file (@{$json->{"files"}}) {
@@ -2598,12 +2560,9 @@ sub intermediate_text_to_info($)
     while (my ($filename, $fileStr) = each(%$data)) {
         # note that we already substituted the source file name and handled
         # include/exclude directives - so no need to check here
-        # see 'adjust_source_filenames() and 'filter_source_files()
+        # see 'adjust_source_filenames() and 'filter_source_files() - the only
+        #   caller runs the latter on this data just before calling here
 
-        if (TraceFile::skipCurrentFile($filename)) {
-            $lcovutil::excluded_files{$filename} = 1;
-            next;
-        }
         lcovutil::info(1, "emit data for $filename\n");
 
         # there is no meaningful parse location for this data
@@ -3767,13 +3726,10 @@ sub intermediate_json_to_info($)
     while (my ($filename, $file_data) = each(%$data)) {
         # note that we already substituted the source file name and handled
         # include/exclude directives - so no need to check here
-        # see 'adjust_source_filenames() and 'filter_source_files()
+        # see 'adjust_source_filenames() and 'filter_source_files() - the only
+        #   caller runs the latter on this data just before calling here
         # there is no meaningful parse location for this data
         lcovutil::debug(1, "parse $filename\n");
-        if (TraceFile::skipCurrentFile($filename)) {
-            $lcovutil::excluded_files{$filename} = 1;
-            next;
-        }
         my $fileData = $traceFile->data($filename);
         my $lineMap  = $fileData->test($test_name);
         my $functionMap;
@@ -4026,18 +3982,21 @@ sub check_gcov_fail($$)
 {
     my ($msg, $filename) = @_;
 
-    if ($msg =~ /version\s+'([^']+)',\s+prefer\s+'([^']+)'/) {
+    # gcov says "prefer 'X'" about a .gcno, and "prefer version 'X'" about a
+    #   .gcda
+    if ($msg =~ /version\s+'([^']+)',\s+prefer\s+(?:version\s+)?'([^']+)'/) {
         my $have = $1;
         my $want = $2;
         foreach my $f (\$have, \$want) {
-            if ($$f =~ /^(.)0(.)\*$/) {
-                # version ID numbering in the gcda/gcno file is not entirely
-                # clear to me - but it appears to be "major.0.minor" - where
-                # major is integral for versions older than gcc/10, and hex +1
-                # for versions after gcc/10.
-                my $major =
-                    (ord($1) >= ord('A')) ? (ord($1) - ord('A') + 9) : $1;
-                $$f = sprintf("%d.%d", $major, $2);
+            # the numbering 'map_gcno_version' decodes:  the last character
+            #   is '*' or a vendor tag.  E.g., '408*' is 4.8, 'A85R' is 8.5
+            #   and 'B42*' is 14.2
+            if ($$f =~ /^(.)(\d)(\d).$/) {
+                my ($major, $minor) =
+                    (ord($1) >= ord('A')) ?
+                    ((ord($1) - ord('A')) * 10 + $2, $3) :
+                    ($1, $2 * 10 + $3);
+                $$f = "$major.$minor";
             }
         }
         my $path = which($gcov_tool[0]);
@@ -4114,8 +4073,9 @@ sub process_intermediate($$$$)
     } else {
         $gcno_file = solve_relative_path($cwd, $gcno_file);
         foreach my $f ($file, $gcno_file) {
+            # 'abs_path' of a dangling link is undef
             my $p = -l $f ? Cwd::abs_path($f) : $f;
-            if (!-r $p) {
+            if (!defined($p) || !-r $p) {
                 $errmsg    = "$f does not exist/is not readable";
                 $errorType = $lcovutil::ERROR_PATH;
                 goto err;
@@ -4647,38 +4607,27 @@ sub graph_error($$)
 }
 
 #
-# graph_read(handle, bytes[, description, peek])
+# graph_read(handle, bytes[, description])
 #
 # Read and return the specified number of bytes from handle. Return undef
-# if the number of bytes could not be read. If PEEK is non-zero, reset
-# file position after read.
+# if the number of bytes could not be read.
 #
 
-sub graph_read(*$;$$)
+sub graph_read(*$;$)
 {
-    my ($handle, $length, $desc, $peek) = @_;
+    my ($handle, $length, $desc) = @_;
     my $data;
-    my $pos;
 
     lcovutil::debug(2, $desc);
-    if ($peek) {
-        $pos = tell($handle);
-        if ($pos == -1) {
-            lcovutil::ignorable_error($lcovutil::ERROR_CORRUPT,
-                                     "Could not get current file position: $!");
-            return undef;
-        }
-    }
     my $result = read($handle, $data, $length);
     # LCOV_EXCL_START
     if ($debug &&
         $debug >= 2) {
-        my $op    = $peek ? "peek" : "read";
         my $ascii = "";
         my $hex   = "";
         my $i;
 
-        my $msg = "$op($length)=$result: ";
+        my $msg = "read($length)=$result: ";
         for ($i = 0; $i < length($data); $i++) {
             my $c = substr($data, $i, 1);
             my $n = ord($c);
@@ -4693,13 +4642,6 @@ sub graph_read(*$;$$)
         lcovutil::debug(2, "$msg$hex |$ascii|\n");
     }
     # LCOV_EXCL_STOP
-    if ($peek) {
-        if (!seek($handle, $pos, 0)) {
-            lcovutil::ignorable_error($lcovutil::ERROR_CORRUPT,
-                                      "Could not set file position: $!");
-            return undef;
-        }
-    }
     if ($result != $length) {
         return undef;
     }
@@ -4927,53 +4869,12 @@ sub graph_cleanup($)
 }
 
 #
-# graph_find_base(bb)
-#
-# Try to identify the filename which is the base source file for the
-# specified bb data.
-#
-
-sub graph_find_base($)
-{
-    my $bb = shift;
-    my %file_count;
-    my $basefile;
-
-    # Identify base name for this bb data.
-    foreach my $func (keys(%{$bb})) {
-        my $filedata = $bb->{$func};
-
-        foreach my $file (keys(%{$filedata})) {
-            my $count = $file_count{$file};
-
-            # Count file occurrence
-            $file_count{$file} = defined($count) ? $count + 1 : 1;
-        }
-    }
-    my $count = 0;
-    foreach my $file (keys(%file_count)) {
-        if ($file_count{$file} > $count) {
-            # The file that contains code for the most functions
-            # is likely the base file
-            $count    = $file_count{$file};
-            $basefile = $file;
-        } elsif ($file_count{$file} == $count) {
-            # If more than one file could be the basefile, we
-            # don't have a basefile
-            $basefile = undef;
-        }
-    }
-
-    return $basefile;
-}
-
-#
-# graph_from_bb(bb, fileorder, bb_filename, fileorder_first)
+# graph_from_bb(bb, fileorder, bb_filename)
 #
 # Convert data from bb to the graph format and list of instrumented lines.
 #
-# If FILEORDER_FIRST is set, use fileorder data to determine a functions
-# base source file.
+# A function is accounted to the first file which contributes lines to it,
+# according to the fileorder data.
 #
 # Returns (instr, graph).
 #
@@ -4992,32 +4893,19 @@ sub graph_find_base($)
 # line data : [ line1, line2, ... ]
 #
 
-sub graph_from_bb($$$$)
+sub graph_from_bb($$$)
 {
-    my ($bb, $fileorder, $bb_filename, $fileorder_first) = @_;
+    my ($bb, $fileorder, $bb_filename) = @_;
     my $graph = {};
     my $instr = {};
 
-    my $basefile = graph_find_base($bb);
     # Create graph structure
     foreach my $func (keys(%{$bb})) {
         my $filedata = $bb->{$func};
         my $order    = $fileorder->{$func};
 
         # Account for lines in functions
-        if (defined($basefile) &&
-            defined($filedata->{$basefile}) &&
-            !$fileorder_first) {
-            # If the basefile contributes to this function,
-            # account this function to the basefile.
-            $graph->{$basefile}->{$func} = $filedata->{$basefile};
-        } else {
-            # If the basefile does not contribute to this function,
-            # account this function to the first file contributing
-            # lines.
-            $graph->{$order->[0]}->{$func} =
-                $filedata->{$order->[0]};
-        }
+        $graph->{$order->[0]}->{$func} = $filedata->{$order->[0]};
 
         foreach my $file (keys(%{$filedata})) {
             # Account for instrumented lines
@@ -5054,31 +4942,30 @@ sub graph_add_order($$$)
 }
 
 #
-# read_gcno_word(handle[, description, peek])
+# read_gcno_word(handle[, description])
 #
 # Read and return a word in .gcno format.
 #
 
-sub read_gcno_word(*;$$)
+sub read_gcno_word(*;$)
 {
-    my ($handle, $desc, $peek) = @_;
+    my ($handle, $desc) = @_;
 
-    return graph_read($handle, 4, $desc, $peek);
+    return graph_read($handle, 4, $desc);
 }
 
 #
-# read_gcno_value(handle, big_endian[, description, peek])
+# read_gcno_value(handle, big_endian[, description])
 #
 # Read a word in .gcno format from handle and return its integer value
-# according to the specified endianness. If PEEK is non-zero, reset file
-# position after read.
+# according to the specified endianness.
 #
 
-sub read_gcno_value(*$;$$)
+sub read_gcno_value(*$;$)
 {
-    my ($handle, $big_endian, $desc, $peek) = @_;
+    my ($handle, $big_endian, $desc) = @_;
 
-    my $word = read_gcno_word($handle, $desc, $peek);
+    my $word = read_gcno_word($handle, $desc);
     return undef unless defined($word);
     return unpack($big_endian ? 'N' : 'V', $word);
 }
@@ -5343,7 +5230,7 @@ sub read_gcno($)
     remove_fn_from_hash($bb, \@artificial_fns);
     remove_fn_from_hash($fileorder, \@artificial_fns);
 
-    my ($instr, $graph) = graph_from_bb($bb, $fileorder, $gcno_filename, 1);
+    my ($instr, $graph) = graph_from_bb($bb, $fileorder, $gcno_filename);
     graph_cleanup($graph);
 
     return ($instr, $graph);
@@ -5427,11 +5314,8 @@ sub get_gcov_capabilities()
 sub compat_name($)
 {
     my $mode = shift;
-    my $name = $COMPAT_MODE_TO_NAME{$mode};
-
-    return $name if (defined($name));
-
-    return "<unknown>";
+    # every mode is a key of %COMPAT_MODE_TO_NAME
+    return $COMPAT_MODE_TO_NAME{$mode};
 }
 
 #
@@ -5489,9 +5373,8 @@ sub parse_compat_modes($)
     }
     # Perform auto-detection
     foreach my $mode (sort(keys(%compat_value))) {
-        my $value         = $compat_value{$mode};
-        my $is_autodetect = "";
-        my $name          = compat_name($mode);
+        my $value = $compat_value{$mode};
+        my $name  = compat_name($mode);
 
         if ($value == $COMPAT_VALUE_AUTO) {
             my $autodetect = $COMPAT_MODE_AUTO{$mode};
@@ -5499,19 +5382,15 @@ sub parse_compat_modes($)
             if (!defined($autodetect)) {
                 die("No auto-detection for " . "mode '$name' available!\n");
             }
-
-            if (ref($autodetect) eq "CODE") {
-                $value               = &$autodetect();
-                $compat_value{$mode} = $value;
-                $is_autodetect       = " (auto-detected)";
-            }
+            # no mode has an auto-detection callback any more - see
+            #   %COMPAT_MODE_AUTO - so the detection is always delayed
         }
 
         if ($specified{$mode}) {
             if ($value == $COMPAT_VALUE_ON) {
-                info("Enabling compatibility mode '$name'$is_autodetect\n");
+                info("Enabling compatibility mode '$name'\n");
             } elsif ($value == $COMPAT_VALUE_OFF) {
-                info("Disabling compatibility mode '$name'$is_autodetect\n");
+                info("Disabling compatibility mode '$name'\n");
             } else {
                 info("Using delayed auto-detection for " .
                      "compatibility mode '$name'\n");

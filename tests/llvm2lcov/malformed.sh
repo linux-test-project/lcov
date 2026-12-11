@@ -39,6 +39,10 @@ set +x
 #   15. MC/DC records in the 3.0.1 format:  per function
 #   16. '--profile' writes <output>.json, which a later '--history-script'
 #       reads, or the file it names
+#   17. MC/DC in a macro expansion:  the condition branches carry the
+#       expansion's fileId, and the decision is placed on the line of the
+#       expansion region in the function's own file
+#   18. a 3.0.1 MC/DC record of the wrong size
 # ============================================================================
 
 if [[ "x" == ${LCOV_HOME}x ]] ; then
@@ -54,7 +58,7 @@ source ../common.tst
 #   export that test just captured from llvm-cov, out from under it
 for stem in nofiles scalarfiles nofilename hashsegments nofunctions noname \
     nofilenames noregions multiregion expansion noexpr nomcdc blankexpr \
-    oldmcdc newmcdc profile history ; do
+    oldmcdc newmcdc profile history macromcdc badmcdc ; do
     rm -f $stem.json $stem.info $stem.log
 done
 rm -f profile.info.json named.json named.info
@@ -513,6 +517,67 @@ $COVER $LLVM2LCOV_TOOL -o named.info --profile named.json profile.json 2>&1 |
     tee -a profile.log
 if [ 0 != ${PIPESTATUS[0]} ] || [ ! -f named.json ] ; then
     fail profile "llvm2lcov --profile named.json did not write named.json"
+fi
+
+# ----------------------------------------------------------------------
+echo "*** 17. MC/DC from a macro expansion"
+# ----------------------------------------------------------------------
+# region 2 is the expansion of a macro at 3:9 (fileId 0, expandedId 1, kind 1
+#   'expansion');  both condition branches are in file 1 - the macro body -
+#   so their line numbers are those of the header, and the second one, in the
+#   same expansion as the first, maps the expansion to line 3.  The decision
+#   record is in file 1 too, and is placed on that line
+cat >macromcdc.json <<EOF
+{ "version": "3.0.1", "data": [ {
+  "files": [ { "filename": "mcdc.c", $MCDC_SEGMENTS, "branches": [] } ],
+  "functions": [ { "name": "g", "count": 3, "filenames": [ "mcdc.c" ],
+                   "regions": [ [1,1,7,2,3,0,0,0], [3,9,4,14,3,0,1,1] ],
+                   "branches": [ [1,10,1,15,2,1,1,1,6],
+                                 [1,20,1,25,1,1,1,1,6] ],
+                   "mcdc_records": [ [1,10,1,25,1,2,1,0,5,[true,false]] ] } ]
+} ] }
+EOF
+$COVER $LLVM2LCOV_TOOL --mcdc -o macromcdc.info macromcdc.json \
+    --ignore empty 2>&1 | tee macromcdc.log
+if [ 0 != ${PIPESTATUS[0]} ] ; then
+    fail macromcdc "llvm2lcov failed on MC/DC from a macro expansion"
+fi
+grep -E '^MCDC:' macromcdc.info
+if ! diff - <(grep -E '^MCDC:' macromcdc.info) <<'EOF' ; then
+MCDC:3,2,t,1,0,0
+MCDC:3,2,f,1,0,0
+MCDC:3,2,t,0,1,1
+MCDC:3,2,f,0,1,1
+EOF
+    fail macromcdc "unexpected MC/DC data from a macro expansion"
+fi
+
+# ----------------------------------------------------------------------
+echo "*** 18. a 3.0.1 MC/DC record of the wrong size"
+# ----------------------------------------------------------------------
+cat >badmcdc.json <<EOF
+{ "version": "3.0.1", "data": [ {
+  "files": [ { "filename": "mcdc.c", $MCDC_SEGMENTS, "branches": [] } ],
+  "functions": [ { "name": "g", "count": 3, "filenames": [ "mcdc.c" ],
+                   "regions": [ [1,1,7,2,3,0,0,0] ],
+                   "branches": $MCDC_BRANCHES,
+                   "mcdc_records": [ [3,9,4,14,1,2,0,0,[false,true]] ] } ]
+} ] }
+EOF
+$COVER $LLVM2LCOV_TOOL --mcdc -o badmcdc.info badmcdc.json \
+    --ignore empty 2>&1 | tee badmcdc.log
+if [ 0 == ${PIPESTATUS[0]} ] ; then
+    fail badmcdc "expected llvm2lcov to reject an MC/DC record of size 9"
+fi
+check_format badmcdc badmcdc.log "unsupported MC/DC entry size 9" "'3.0.1'"
+# ..and with the error ignored, the record is skipped
+$COVER $LLVM2LCOV_TOOL --mcdc -o badmcdc.info badmcdc.json \
+    --ignore empty,format 2>&1 | tee -a badmcdc.log
+if [ 0 != ${PIPESTATUS[0]} ] ; then
+    fail badmcdc "llvm2lcov failed with the size error ignored"
+fi
+if grep -q -E '^MCDC:' badmcdc.info ; then
+    fail badmcdc "the malformed MC/DC record was not skipped"
 fi
 
 # ----------------------------------------------------------------------

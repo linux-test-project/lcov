@@ -201,6 +201,41 @@ for ext in info rpt udiff ; do
         fail "26: .$ext differs after a fork() failure"
 done
 
+echo "*** 26: a child which leaves its data and then exits non-zero"
+# the child's exit status is an ignorable 'child' error, and what it scraped
+#   is not used - so the files of that chunk are no longer in the report
+LCOV_FORCE_CHILD_FAIL=1 $COVER $HTML2LCOV_TOOL $PAR26 $IGN26 \
+    -o out26cf > out26cf.log 2>&1
+if [ 0 == $? ] ; then
+    fail "26: a failed scrape child should be an error"
+fi
+grep -qE "ignoring scraped data from chunk [0-9]+" out26cf.log ||
+    fail "26: failed scrape child not reported"
+LCOV_FORCE_CHILD_FAIL=1 $COVER $HTML2LCOV_TOOL $PAR26 $IGN26 \
+    --ignore-errors child -o out26cfi > out26cfi.log 2>&1
+if [ 0 != $? ] ; then
+    fail "26: '--ignore child' run with a failed scrape child failed"
+    cat out26cfi.log
+fi
+grep -qE "ignoring scraped data from chunk [0-9]+" out26cfi.log ||
+    fail "26: ignored failed scrape child not reported"
+cmp -s out25s.rpt out26cfi.rpt &&
+    fail "26: data from a failed scrape child should not have been used"
+
+echo "*** 26: the memory throttle waits for a child to finish"
+LCOV_FORCE_THROTTLE_WAIT=2 $COVER $HTML2LCOV_TOOL $PAR26 -v \
+    -o out26tw > out26tw.log 2>&1
+if [ 0 != $? ] ; then
+    fail "26: run with a forced throttle wait failed"
+    cat out26tw.log
+fi
+grep -qE 'LCOV_FORCE_THROTTLE_WAIT memory constraint violated: waiting.  [0-9]+ remaining' out26tw.log ||
+    fail "26: forced throttle wait not reported"
+for ext in info rpt udiff ; do
+    cmp -s out25s.$ext out26tw.$ext ||
+        fail "26: .$ext differs after a throttle wait"
+done
+
 if [ "x$save_force_parallel" != 'x' ] ; then
     export LCOV_FORCE_PARALLEL=$save_force_parallel
 fi

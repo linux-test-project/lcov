@@ -21,6 +21,9 @@
 #   8.  a version mismatch is reported instead of the line data being compared,
 #       and a version of '0' is a version
 #   9.  --help, and the invalid-argument path, which are the two arms of one 'if'
+#   10. several regions:  a disagreement over more than one line which then
+#       ends in agreement, regions and files of equal size under --sort, and
+#       two source files missing from the same .info file
 
 set +x
 
@@ -390,6 +393,43 @@ elif echo "$ERR" | grep -q '^Check for consistency in set of .info files$' ; the
     fail "Test 9 bad option: printed the summary line on the error path: $ERR"
 else
     pass "Test 9c: an unparsable option writes the usage to stderr and fails"
+fi
+
+# ---------------------------------------------------------------------------
+# Test 10: two files, each with two 2-line regions, and two more files which
+#   only one input has
+#   - lines 2-3 and 6-7 are code in one input and not in the other:  the second
+#     line of each has the same votes as the first, so it extends the region,
+#     and the line after it, which both inputs agree about, closes it
+#   - --sort orders the regions of a file by size, and the files by their total
+#     region size:  both are ties here, broken by start line and by name
+#   - both of the extra files are missing from the same .info file
+# ---------------------------------------------------------------------------
+printf 'l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n' > "$WORKDIR/r1.c"
+cp "$WORKDIR/r1.c" "$WORKDIR/r2.c"
+for f in r1 r2 x1 x2 ; do
+    write_info "$WORKDIR/multi_a_$f.info" "$WORKDIR/$f.c" '' -- 1 2 3 4 5 6 7 8
+done
+for f in r1 r2 ; do
+    write_info "$WORKDIR/multi_b_$f.info" "$WORKDIR/$f.c" '' -- 1 4 5 8
+done
+cat "$WORKDIR"/multi_a_*.info > "$WORKDIR/multi_a.info"
+cat "$WORKDIR"/multi_b_*.info > "$WORKDIR/multi_b.info"
+
+analyze --keep-going --sort multi_a.info multi_b.info
+REGIONS=$(echo "$OUTPUT" | grep -E '^([0-9]+ : [0-9]+:|.*/r[12].c:$)' | tr '\n' ' ')
+EXPECT="$WORKDIR/r1.c: 2 : 3:  2 lines 6 : 7:  2 lines $WORKDIR/r2.c: 2 : 3:  2 lines 6 : 7:  2 lines "
+if [ $RC == 0 ] ; then
+    fail "Test 10 regions: expected a non-zero exit; output: $OUTPUT"
+elif [ "$REGIONS" != "$EXPECT" ] ; then
+    fail "Test 10 regions: expected '$EXPECT', got '$REGIONS'; output: $OUTPUT"
+elif ! echo "$OUTPUT" | grep -A2 -E '^\s+multi_b.info:$' |
+        grep -q 'x1.c' ||
+     ! echo "$OUTPUT" | grep -A2 -E '^\s+multi_b.info:$' |
+        grep -q 'x2.c' ; then
+    fail "Test 10 missing: both missing files not listed under multi_b.info: $OUTPUT"
+else
+    pass "Test 10: multi-line regions, --sort ties, two missing files"
 fi
 
 # ===========================================================================

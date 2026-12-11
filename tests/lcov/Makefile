@@ -32,7 +32,9 @@ TESTS := \
   coverage \
   names \
   serialization \
-  tempdir
+  tempdir \
+  textmode \
+  geninfo_opts
 
 
 clean: clean_echo clean_subdirs

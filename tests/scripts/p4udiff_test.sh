@@ -50,6 +50,11 @@
 #  25.  A label (not a number) as base/current changelist appears in "index"
 #  26.  A failing "p4 diff" is reported as such, and names that command
 #  27.  A sandbox directory whose name contains a space
+#  28.  A file which is in the 'p4 diff' output but excluded by --exclude or
+#       not matched by --include is dropped silently (it used to be fatal)
+#  29.  curr_changelist="sandbox":  a file opened for add in the default
+#       changelist is reported as added (it used to be dropped); a line which
+#       is not a file description is ignored
 
 set +x
 
@@ -1166,6 +1171,100 @@ else
     pass "Test 27: a sandbox pathname containing a space is passed intact"
 fi
 
+# ---------------------------------------------------------------------------
+# Test 28: 'p4 diff' reports a file which --exclude removed (or which no
+#   --include matches):  it is not in the file lists, and it is dropped
+#   silently - this used to die with "unexpected entry"
+# ---------------------------------------------------------------------------
+FB28=$(mk_tmpfile << EOF
+$TOPDIR/foo.c#1 - edit change 100 (text)
+$TOPDIR/secret.c#1 - edit change 100 (text)
+EOF
+)
+FC28=$(mk_tmpfile << EOF
+$TOPDIR/foo.c#2 - edit change 200 (text)
+$TOPDIR/secret.c#2 - edit change 200 (text)
+EOF
+)
+FD28=$(mktemp)
+printf '%s\n' \
+    "--- $TOPDIR/foo.c" \
+    "+++ $TOPDIR/foo.c" \
+    "@@ -1 +1 @@" \
+    "-old" \
+    "+new" \
+    "--- $TOPDIR/secret.c" \
+    "+++ $TOPDIR/secret.c" \
+    "@@ -1 +1 @@" \
+    "-old secret" \
+    "+new secret" > "$FD28"
+
+export P4U_FILES_BASE="$FB28"
+export P4U_FILES_CURR="$FC28"
+export P4U_DIFF="$FD28"
+unset P4U_PRINT P4U_OPENED
+
+run_p4udiff --exclude 'secret\.c' "$TOPDIR" 100 200
+RC_EX=$RC
+OUT_EX=$OUTPUT
+run_p4udiff --include 'foo\.c' "$TOPDIR" 100 200
+rm -f "$FB28" "$FC28" "$FD28"
+
+if [ $RC_EX -ne 0 -o $RC -ne 0 ] ; then
+    fail "Test 28 excluded diff entry: expected exit 0, got $RC_EX/$RC; output: $OUT_EX
+$OUTPUT"
+elif echo "$OUT_EX" "$OUTPUT" | grep -q 'secret' ; then
+    fail "Test 28 excluded diff entry: 'secret.c' still appears; output: $OUT_EX
+$OUTPUT"
+elif ! echo "$OUT_EX" | grep -qx -- '+new' || ! echo "$OUTPUT" | grep -qx -- '+new' ; then
+    fail "Test 28 excluded diff entry: the foo.c hunk is missing; output: $OUT_EX
+$OUTPUT"
+else
+    pass "Test 28: an excluded file in the 'p4 diff' output is dropped"
+fi
+
+# ---------------------------------------------------------------------------
+# Test 29: curr_changelist="sandbox" - 'p4 opened' says
+#   "<file>#1 - add default change (text)" for a file opened in the default
+#   changelist.  That file is reported as added.  A line which is not a file
+#   description at all is ignored.
+# ---------------------------------------------------------------------------
+LOCAL29="$TOPDIR/default_new.c"
+printf 'default cl content\n' > "$LOCAL29"
+FB29=$(mk_tmpfile << EOF
+EOF
+)
+FS29=$(mk_tmpfile << EOF
+$TOPDIR/... - no such file(s).
+EOF
+)
+FO29=$(mk_tmpfile << EOF
+$TOPDIR/default_new.c#1 - add default change (text)
+EOF
+)
+FD29=$(mk_tmpfile << EOF
+EOF
+)
+export P4U_FILES_BASE="$FB29"
+export P4U_FILES_SANDBOX="$FS29"
+export P4U_OPENED="$FO29"
+export P4U_DIFF="$FD29"
+unset P4U_FILES_CURR P4U_PRINT
+
+run_p4udiff "$TOPDIR" 100 sandbox
+rm -f "$FB29" "$FS29" "$FO29" "$FD29" "$LOCAL29"
+unset P4U_FILES_SANDBOX P4U_OPENED
+
+if [ $RC -ne 0 ] ; then
+    fail "Test 29 default changelist: expected exit 0, got $RC; output: $OUTPUT"
+elif ! echo "$OUTPUT" | grep -qxF -- "+++ $TOPDIR/default_new.c" ; then
+    fail "Test 29 default changelist: added file not reported; output: $OUTPUT"
+elif ! echo "$OUTPUT" | grep -qxF -- "+default cl content" ; then
+    fail "Test 29 default changelist: added file content missing; output: $OUTPUT"
+else
+    pass "Test 29: a file opened in the default changelist is reported"
+fi
+
 # ===========================================================================
 # Summary
 # ===========================================================================
@@ -1179,7 +1278,8 @@ fi
 
 if [ "x$COVER" != "x" ] && [ $LOCAL_COVERAGE == 1 ] ; then
     cover ${COVER_DB} > cover.log 2>&1
-    $PERL2LCOV_TOOL -o ${COVER_DB}/perlcov.info ${COVER_DB}
+    $PERL2LCOV_TOOL -o ${COVER_DB}/perlcov.info ${COVER_DB} \
+        --ignore unsupported,inconsistent
     $GENHTML_TOOL -o ${COVER_DB}/report ${COVER_DB}/perlcov.info --flat --show-navigation --branch
 fi
 

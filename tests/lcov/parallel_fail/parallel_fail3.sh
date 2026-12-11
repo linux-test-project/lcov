@@ -93,6 +93,25 @@ if ! diff <(report_summary rpt_base.log) <(report_summary rpt_orph.log) ; then
     fail rpt_orph "the run with an orphan reported different coverage"
 fi
 
+echo "*** site 5: the memory throttle waits for a running job"
+LCOV_FORCE_THROTTLE_WAIT=1 $COVER $GENHTML_TOOL cap_base.info $REPORT -v \
+    -o rpt_tw > rpt_tw.log 2>&1
+expect_status rpt_tw $? 0
+expect_msg rpt_tw rpt_tw.log \
+    'LCOV_FORCE_THROTTLE_WAIT memory constraint violated: waiting.  [0-9]+ remaining'
+if ! diff <(report_summary rpt_base.log) <(report_summary rpt_tw.log) ; then
+    fail rpt_tw "the run which waited reported different coverage"
+fi
+
+echo "*** site 5: a child which leaves its data and then exits non-zero"
+# the parent does not read the data of a child which failed, so the message
+#   says that the job's data could not be used
+LCOV_FORCE_CHILD_FAIL=1 $COVER $GENHTML_TOOL cap_base.info $REPORT \
+    -o rpt_cf > rpt_cf.log 2>&1
+expect_nonzero rpt_cf $?
+expect_msg rpt_cf rpt_cf.log \
+    "\(child\) genhtml: 'compute job [0-9]+: unable to deserialize .*dumper_[0-9]+': child [0-9]+ returned non-zero exit status 1"
+
 echo "*** site 5: a job which is killed every time is not rescheduled forever"
 # This is the one which needs the retry count to reach 'report_fork_failure':
 #   with the count stuck at 0 the comparison against max_fork_fails is never

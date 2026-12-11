@@ -106,9 +106,13 @@ def run_test_worker(test_name, test_path, log_dir, topdir, coverage_dir,
         # aborts in BEGIN - see the longer comment in common.tst.  The .sh
         # tests drop it there when they source common.tst; do it here as well,
         # for the .pl and .py tests, which this worker wraps directly.
-        digests = coverage_subdir / 'digests'
-        if digests.is_file() and digests.stat().st_size == 0:
-            digests.unlink()
+        # The '_pp' twin is the database the pure-Perl processes write to (see
+        # tests/lib/LcovTestCover.pm).
+        for db in (coverage_subdir,
+                   coverage_subdir.with_name(coverage_subdir.name + '_pp')):
+            digests = db / 'digests'
+            if digests.is_file() and digests.stat().st_size == 0:
+                digests.unlink()
         env['COVER_DB'] = str(coverage_subdir)
         env['COVERAGE_COMMAND'] = 'coverage'
         
@@ -129,8 +133,10 @@ def run_test_worker(test_name, test_path, log_dir, topdir, coverage_dir,
         test_path_str = str(test_path)
         if test_path_str.endswith('.pl'):
             # Perl script - prepend perl with coverage module
-            # For standalone Perl scripts, we need to wrap with Devel::Cover
-            cmd = ['perl', '-MDevel::Cover=-db,' + str(coverage_subdir) +
+            # For standalone Perl scripts, we need to wrap with Devel::Cover -
+            # via LcovTestCover, which picks the database by backend
+            cmd = ['perl', '-I' + str(Path(topdir) / 'lib'),
+                   '-MLcovTestCover=-db,' + str(coverage_subdir) +
                    ',-coverage,statement,branch,condition,subroutine,-silent,1',
                    test_path]
         elif test_path_str.endswith('.py'):

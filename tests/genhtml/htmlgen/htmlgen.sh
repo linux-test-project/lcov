@@ -65,6 +65,8 @@ set +x
 #      returns - which is the stored array in the pure-Perl backend and a fresh
 #      copy in the XS one, so the same report came out differently depending on
 #      which backend generated it
+#   10. a testcase name with the ',diff' suffix:  the detail table shows it as
+#      '<name> (converted)'
 #
 # Case 5's stylesheet assertion is the general form of that failure and is worth
 #   making of any report:  it is 'check_tla_css' in 'tests/common.tst', and every
@@ -862,6 +864,28 @@ for mode in nfb nfb_off nfb_noann nfb_olderbase ; do
         grep -o -e 'title="[A-Z][A-Z][A-Z]: False sense[^"]*"' $PAGE
     fi
 done
+
+# ----------------------------------------------------------------------
+echo "*** 10. a testcase name with the ',diff' suffix"
+# ----------------------------------------------------------------------
+cat >conv.info <<'EOF'
+TN:conv,diff
+SF:proj/0/a.c
+DA:1,1
+DA:3,0
+LF:2
+LH:1
+end_of_record
+EOF
+$COVER $GENHTML_TOOL $GENHTML_OPTS -o html_conv conv.info $IGNORE \
+    --show-details 2>&1 | tee conv.log
+if [ 0 != ${PIPESTATUS[0]} ] ; then
+    fail conv "genhtml failed on a ',diff' testcase name"
+fi
+check_css html_conv conv
+if ! grep -r -F -q -e 'conv (converted)' html_conv ; then
+    fail conv "the ',diff' testcase was not shown as converted"
+fi
 
 # ----------------------------------------------------------------------
 if [ 0 == $STATUS ] ; then

@@ -48,6 +48,63 @@ find_python_coverage()
     fi
 }
 
+# The Devel::Cover options of every instrumented testsuite process:
+#   'perl $(perl_cover_args DB) script ...'.
+#   Coverage data goes to DB (when XS is enabled)  or DB_pp (if the process
+#   runs under LCOV_PURE_PERL).
+#   Without the suffix, an XS process and a pure-Perl one cannot share a
+#   database without losing pure-Perl coverage when XS overwrites the pure perl
+#   coverage data. See tests/lib/LcovTestCover.pm.
+LCOV_TEST_LIB=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib
+perl_cover_args()
+{
+    echo "-I${LCOV_TEST_LIB} -MLcovTestCover=-db,$1,-coverage,statement,branch,condition,subroutine,-silent,1"
+}
+
+# the coverage databases a testcase writes to DB (for the XS processes) or
+# DB_pp (for the pure-Perl ones).  see 'perl_cover_args'
+cover_dbs()
+{
+    echo "$1 ${1}_pp"
+}
+
+# perl_cover_info OUT DB [perl2lcov options]
+#   Write the coverage data a testcase wrote to DB into OUT.  The XS and the
+#   pure-Perl database are translated separately - each has one consistent
+#   structure - to OUT_xs.info and OUT_pp.info (less OUT's '.info'), and
+#   the two are then merged.
+#   A database with no runs in it is skipped:  a testcase which runs only one
+#   backend can still leave the other one's database behind - for example, a
+#   process which died while loading - and perl2lcov rejects an empty
+#   database, which would lose the data from the other.
+#   'cover' runs with -nogcov:  otherwise it runs gcov over any .gcda files it
+#   finds - those of an instrumented XS build - and leaves the .gcov files in
+#   the testcase directory.
+perl_cover_info()
+{
+    local out=$1
+    local db=$2
+    shift 2
+    local base=${out%.info}
+    local info=
+    local kind=xs
+    local d
+    for d in $(cover_dbs $db) ; do
+        if [ -d $d/runs ] && [ -n "$(ls -A $d/runs)" ] ; then
+            cover -nogcov $d >> cover.log 2>&1
+            ${LCOV_HOME}/bin/perl2lcov -o ${base}_${kind}.info $d "$@" ||
+                return 1
+            info="$info -a ${base}_${kind}.info"
+        fi
+        kind=pp
+    done
+    if [ "x$info" == 'x' ] ; then
+        echo "perl_cover_info: no coverage database '$db'"
+        return 1
+    fi
+    ${LCOV_HOME}/bin/lcov -o $out $info --branch --ignore inconsistent
+}
+
 #echo "CMD:  $0 $@"
 
 while [ $# -gt 0 ] ; do
@@ -77,7 +134,7 @@ while [ $# -gt 0 ] ; do
                 COVER_DB='cover_db.dat'
             fi
             export PYCOV_DB="${COVER_DB}_py"
-	    PERL_COVER_ARGS="-MDevel::Cover=-db,${COVER_DB},-coverage,statement,branch,condition,subroutine,-silent,1 "
+            PERL_COVER_ARGS="$(perl_cover_args ${COVER_DB}) "
             COVER="perl $PERL_COVER_ARGS"
 
             # A coverage run which was killed - a Ctrl-C, the harness
@@ -93,11 +150,13 @@ while [ $# -gt 0 ] ; do
             # is removed by hand.  The file is only a cache mapping a source
             # digest to the name coverage is recorded under, so dropping it
             # costs nothing:  Devel::Cover writes it again at exit.
-            if [ -d "$COVER_DB" ] && [ -f "$COVER_DB/digests" ] &&
-               [ ! -s "$COVER_DB/digests" ] ; then
-                echo "removing empty $COVER_DB/digests left by a killed run"
-                rm -f "$COVER_DB/digests"
-            fi
+            for db in $(cover_dbs "$COVER_DB") ; do
+                if [ -d "$db" ] && [ -f "$db/digests" ] &&
+                   [ ! -s "$db/digests" ] ; then
+                    echo "removing empty $db/digests left by a killed run"
+                    rm -f "$db/digests"
+                fi
+            done
 
             if [ '' != "${COVERAGE_COMMAND}" ] ; then
                 CMD=${COVERAGE_COMMAND}
@@ -143,10 +202,12 @@ while [ $# -gt 0 ] ; do
 
         --llvm )
             LLVM=1
-            module load como/tools/llvm-gnu/11.0.0-1
-            # seems to have been using same gcov version as gcc/4.8.3
-            module load gcc/4.8.3
-            #EXTRA_GCOV_OPTS="--gcov-tool '\"llvm-cov gcov\"'"
+            # the clang which is on the PATH:  the caller sets up the
+            #   toolchain
+            if ! command -v clang++ >/dev/null 2>&1 ; then
+                echo "SKIP: --llvm:  no clang++ on the PATH"
+                exit 0
+            fi
             CXX="clang++"
             ;;
 
@@ -327,9 +388,11 @@ function check_tla_css()
 function clean_cover()
 {
     if [ "x$COVER" != 'x' ] && [ 0 != $LOCAL_COVERAGE ] ; then
-        if [ -d $COVER_DB ] ; then
-            cover -delete -db $COVER_DB
-        fi
+        for db in $(cover_dbs $COVER_DB) ; do
+            if [ -d $db ] ; then
+                cover -delete -db $db
+            fi
+        done
         rm -rf $PYCOV_DB
         rm -f cover.log
     fi
@@ -349,8 +412,8 @@ function generate_coverage()
 	INFO_FILES="$INFO_FILES pycov.info"
     fi
     if [ 0 != "$LOCAL_COVERAGE" ] ; then
-        cover $COVER_DB > cover.log 2>&1
-        ${LCOV_HOME}/bin/perl2lcov -o perlcov.info --test-name $TESTNAME --version-script $GET_VERSION $COVER_DB --ignore inconsistent
+        rm -f cover.log
+        perl_cover_info perlcov.info $COVER_DB --test-name $TESTNAME --version-script $GET_VERSION --ignore inconsistent
         ${LCOV_HOME}/bin/genhtml -o html_report $INFO_FILES --branch --flat --show-navigation --show-proportion --version-script $GET_VERSION --annotate-script $ANNOTATE --parallel --ignore empty,usage,inconsistent
         echo "see HTML report 'html_report'"
     fi

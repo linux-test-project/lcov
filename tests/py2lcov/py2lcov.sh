@@ -10,7 +10,7 @@ fi
 source ../common.tst
 
 rm -rf *.xml* *.dat *.info *.json __pycache__ help.txt *.pyc my_cache rpt1 rpt2 \
-   derive
+   derive edge.log noinput.log envwrap.py pycov.rc
 
 clean_cover
 
@@ -394,6 +394,121 @@ if [ 0 != $DERIVE_RC ] ; then
 fi
 
 
+# ===========================================================================
+# Odd corners of the XML:  an empty '<source/>' (Coverage.py has been seen to
+#   write one), a child of '<class>' which is neither 'methods' nor 'lines', a
+#   line number past the end of the source, a class whose source does not
+#   exist - so neither the checksum nor the function data can be computed -
+#   and a file excluded by '--exclude', which '-v' reports
+# ===========================================================================
+cat > derive/edge.xml << 'EOF'
+<?xml version="1.0" ?>
+<coverage branch-rate="0" complexity="0" line-rate="1" version="4.4.1">
+	<sources>
+		<source/>
+		<source>derive</source>
+	</sources>
+	<packages>
+		<package branch-rate="0" complexity="0" line-rate="1" name=".">
+			<classes>
+				<class filename="derivefn.py" line-rate="1" name="derivefn.py">
+					<methods/>
+					<bogus/>
+					<lines>
+						<line hits="1" number="1"/>
+						<line hits="1" number="99"/>
+					</lines>
+				</class>
+				<class filename="nosuchfile.py" line-rate="1" name="nosuchfile.py">
+					<methods/>
+					<lines>
+						<line hits="1" number="1"/>
+					</lines>
+				</class>
+				<class filename="skipme.py" line-rate="1" name="skipme.py">
+					<methods/>
+					<lines>
+						<line hits="1" number="1"/>
+					</lines>
+				</class>
+			</classes>
+		</package>
+	</packages>
+</coverage>
+EOF
+
+# the out-of-range line is an error...
+eval ${PYCOVER} ${PY2LCOV_TOOL} derive/edge.xml -o derive/edge.info > edge.log 2>&1
+if [ 0 == $? ] ; then
+    cat edge.log
+    echo "did not see error for line number past the end of the source"
+    if [ 0 == $KEEP_GOING ] ; then
+        exit 1
+    fi
+fi
+# ..and --keep-going goes on past it, and past the missing source
+eval ${PYCOVER} ${PY2LCOV_TOOL} derive/edge.xml -o derive/edge.info \
+    --checksum --keep-going -v --exclude 'skip*' >> edge.log 2>&1
+if [ 0 != $? ] ; then
+    cat edge.log
+    echo "py2lcov --keep-going failed on the edge-case XML"
+    if [ 0 == $KEEP_GOING ] ; then
+        exit 1
+    fi
+fi
+for msg in 'skipping empty source' 'not handling tag bogus' \
+    'Error: out of range: file contains' 'skipme.py is excluded' \
+    'unable to compute line checksum or derive function data' ; do
+    if ! grep -q "$msg" edge.log ; then
+        cat edge.log
+        echo "missing expected message '$msg'"
+        if [ 0 == $KEEP_GOING ] ; then
+            exit 1
+        fi
+    fi
+done
+if grep -q 'SF:.*skipme.py' derive/edge.info ; then
+    echo "--exclude did not exclude skipme.py"
+    if [ 0 == $KEEP_GOING ] ; then
+        exit 1
+    fi
+fi
+
+# '--no-functions' with a step which runs 'lcov' over the result (here:  an
+#   '--rc' option) - which is told to drop function data too
+eval ${PYCOVER} ${PY2LCOV_TOOL} functions.dat --cmd $CMD -o no_functions_rc.info \
+    --no-functions --rc branch_coverage=0
+if [ 0 != $? ] ; then
+    echo "py2lcov --no-functions --rc failed"
+    if [ 0 == $KEEP_GOING ] ; then
+        exit 1
+    fi
+fi
+if grep -q -E '^(FNL|BRDA):' no_functions_rc.info ; then
+    echo "--no-functions --rc left function or branch data"
+    if [ 0 == $KEEP_GOING ] ; then
+        exit 1
+    fi
+fi
+
+# 'coverage xml' fails (the input is not a Coverage.py data file):  with
+#   --keep-going, the input is skipped and the others are still read
+echo 'not a coverage data file' > garbage.dat
+eval ${PYCOVER} ${PY2LCOV_TOOL} -o garbage.info --cmd $CMD garbage.dat \
+    functions.xml --keep-going
+if [ 0 != $? ] ; then
+    echo "py2lcov --keep-going failed on a bad data file"
+    if [ 0 == $KEEP_GOING ] ; then
+        exit 1
+    fi
+fi
+if ! grep -q 'SF:.*test.py' garbage.info ; then
+    echo "--keep-going did not read the input after the bad one"
+    if [ 0 == $KEEP_GOING ] ; then
+        exit 1
+    fi
+fi
+
 # generate help message:
 eval ${PYCOVER} ${PY2LCOV_TOOL} --help 2>&1 | tee help.txt
 if [ 0 != ${PIPESTATUS[0]} ] ; then
@@ -440,9 +555,25 @@ fi
 
 
 # usage error:
-# can't run this unless we have a new enough 'coverage' version
-#   to support the --data-file input
+# Coverage.py takes the name of its data file from COVERAGE_FILE, and the
+#   py2lcov run here must not see that variable - so under coverage, name the
+#   data file in an rc file instead
 if [[ "${PYCOVER}" =~ "COVERAGE_FILE=" || "${PY2LCOV_TOOL}" =~ "COVERAGE_FILE=" ]] ; then
+    printf '[run]\ndata_file = %s\nomit = */envwrap.py\n' "$PYCOV_DB" > pycov.rc
+    env -u COVERAGE_FILE $CMD run --rcfile=pycov.rc --branch --append \
+        $PY2LCOV_SCRIPT -o missing.info --cmd $CMD 2>&1 | tee noinput.log
+    if [ 0 == ${PIPESTATUS[0]} ] ; then
+        echo "did not see error with missing input data"
+        if [ 0 == $KEEP_GOING ] ; then
+            exit 1
+        fi
+    fi
+    if ! grep -q 'no input files' noinput.log ; then
+        echo "missing 'no input files' message"
+        if [ 0 == $KEEP_GOING ] ; then
+            exit 1
+        fi
+    fi
     ${LCOV_HOME}/bin/py2lcov -o missing.info --cmd $CMD
 else
     eval ${PYCOVER} ${PY2LCOV_TOOL} -o missing.info --cmd $CMD
@@ -475,8 +606,16 @@ fi
 # can't run this unless we have a new enough 'coverage' version
 #   to support the --data-file input
 if [[ "${PYCOVER}" =~ "COVERAGE_FILE=" || "${PY2LCOV_TOOL}" =~ "COVERAGE_FILE=" ]] ; then
-    # can't generate coverage report for this feature...
-    COVERAGE_FILE=functions.dat ${LCOV_HOME}/bin/py2lcov -o fromEnv.info --cmd $CMD
+    # Coverage.py reads COVERAGE_FILE when it starts:  set it only after that,
+    #   in a wrapper which then runs py2lcov
+    cat > envwrap.py << 'EOF'
+import os, sys, runpy
+os.environ['COVERAGE_FILE'] = sys.argv[1]
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+EOF
+    env -u COVERAGE_FILE $CMD run --rcfile=pycov.rc --branch --append \
+        envwrap.py functions.dat $PY2LCOV_SCRIPT -o fromEnv.info --cmd $CMD
 else
     # get input from environment var:
     eval COVERAGE_FILE=functions.dat ${PYCOVER} ${PY2LCOV_TOOL} -o fromEnv.info --cmd $CMD

@@ -57,9 +57,9 @@ inline constexpr int64_t MAX_COUNT = INT64_MAX;
 inline int64_t add_sat(int64_t a, int64_t b) noexcept
 {
     if (a < 0)
-        a = 0;
+        a = 0;    // LCOV_EXCL_LINE - see above
     if (b < 0)
-        b = 0;
+        b = 0;    // LCOV_EXCL_LINE
     return (a > MAX_COUNT - b) ? MAX_COUNT : a + b;
 }
 

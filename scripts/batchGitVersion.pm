@@ -199,13 +199,14 @@ sub new
         }
     }
     close(GIT) or die("error on close $repo pipe: $!");
-    # now look for submodules
+    # now look for submodules - and theirs:  '--recursive' enters a nested
+    #   submodule after the 'done' of its parent, as "Entering 'outer/inner'",
+    #   so at most one submodule is open at a time
     open(GIT, '-|',
-      "$cd git submodule foreach 'git ls-tree -r --full-tree HEAD ; echo done'")
-        or
+        "$cd git submodule foreach --recursive 'git ls-tree -r --full-tree HEAD ; echo done'"
+        ) or
         die("unable to execute git: $!");
     my $current;
-    my @stack;
     my $number    = 2;
     my $countdown = $number * $verbose;
     my $prefix    = '';
@@ -221,14 +222,17 @@ sub new
                       " => $1\n");
                 print("$prefix ...\n") unless $countdown;
             }
-        } elsif (/^\d+\s+commit(\S+)\s+(\S+)$/) {
+        } elsif (/^\d+\s+commit\s+(\S+)\s+(\S+)$/) {
             # line format:  mode commit sha path
-            my $s = File::Spec->catfile(@prepend, $current, $2);
+            # a nested submodule:  keyed by its path in the top-level repo,
+            #   which is what its 'Entering' line will name - as the top-level
+            #   ones are, without the '--prepend' directory
+            my $s = File::Spec->catfile($current, $2);
             die("duplicate submodule entry for $s") if exists($submodule{$s});
             $submodule{$s} = $1;
         } elsif (/^Entering '([^']+)'$/) {
-            $current = File::Spec->catfile(@stack, $1);
-            push(@stack, $1);
+            die("unexpected nested 'Entering' line") if defined($current);
+            $current = $1;
             die("found unexpected submodule '$current'")
                 unless exists($submodule{$current});
             $countdown = $number * $verbose;
@@ -237,14 +241,9 @@ sub new
                 $prefix .= '  ';
             }
         } elsif (/^done$/) {
-            die("empty stack") unless @stack;
-            pop(@stack);
+            die("unexpected 'done'") unless defined($current);
             my $exiting = $current;
-            if (@stack) {
-                $current = File::Spec->catfile(@stack);
-            } else {
-                $current = undef;
-            }
+            $current = undef;
             if ($verbose) {
                 print("${prefix}exit submodule $exiting\n");
                 $prefix = substr($prefix, 2);

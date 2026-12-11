@@ -31,6 +31,12 @@
 #     LCOV_FORCE_STORE_FAIL=N  the next N children cannot write the data they
 #                              computed, which is what a full or read-only
 #                              filesystem looks like (ForkManager::fork_one)
+#     LCOV_FORCE_CHILD_FAIL=N  the next N children leave their data and then
+#                              exit non-zero (ForkManager::fork_one;  site 5)
+#     LCOV_FORCE_THROTTLE_WAIT=N the next N times a memory-throttled loop
+#                              dispatches while one of its children is still
+#                              running, it waits as though memory were short
+#                              (ForkManager::throttle;  sites 4 and 5)
 #
 #   There are five such loops and each one is driven here:
 #     site 1  TraceFile::_processFilterWorklist  ('lcov -a --filter', >50 files)
@@ -92,7 +98,7 @@ if [ "x$COVER" != "x" ] ; then
         /*) ;;
         *)  COVER_DB="`pwd`/$COVER_DB"
             export PYCOV_DB="${COVER_DB}_py"
-            PERL_COVER_ARGS="-MDevel::Cover=-db,${COVER_DB},-coverage,statement,branch,condition,subroutine,-silent,1 "
+            PERL_COVER_ARGS="$(perl_cover_args ${COVER_DB}) "
             COVER="perl $PERL_COVER_ARGS"
             ;;
     esac

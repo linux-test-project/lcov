@@ -8,6 +8,7 @@ source ../../common.tst
 
 rm -f *.cpp *.gcno *.gcda a.out *.info *.log *.json dumper* *.annotated annotate.pl
 rm -rf ./vanilla ./annotated ./annotateErr ./annotated2 ./annotateErr2 ./range ./filter ./cover_db annotated_nofunc
+rm -rf ./failAnnotate* failannotate.sh
 
 clean_cover
 
@@ -174,6 +175,54 @@ if [ 0 != $? ] ; then
     fi
 fi
 
+
+# an annotate script which fails for every file - and that error is ignored:
+#   the file then has no owner or date data at all - not even for the lines
+#   synthesized past its end.  Differential (baseline) report, serial and
+#   parallel - the parallel case goes through 'SourceFile::simplify'
+cat > failannotate.sh <<'EOF2'
+#!/bin/bash
+echo "failannotate: cannot annotate $1" >&2
+exit 1
+EOF2
+chmod +x failannotate.sh
+for data in munged current ; do
+    for np in 1 2 ; do
+        OUT=failAnnotate_${data}_$np
+        echo genhtml --branch-coverage --demangle-cpp --prefix $PARENT --annotate-script `pwd`/failannotate.sh --show-owners all --baseline-file ./$data.info --ignore annotate,range --parallel $np -o $OUT ./$data.info
+        $COVER $GENHTML_TOOL --branch-coverage --demangle-cpp --prefix $PARENT $PROFILE --annotate-script `pwd`/failannotate.sh --show-owners all --baseline-file ./$data.info --ignore annotate,range --parallel $np -o $OUT ./$data.info 2>&1 | tee $OUT.log
+        if [ 0 != ${PIPESTATUS[0]} ] ; then
+            echo "ERROR: genhtml $OUT failed"
+            if [ 0 == $KEEP_GOING ] ; then
+                exit 1
+            fi
+        fi
+        grep -E "WARNING.*annotate.*failannotate" $OUT.log
+        if [ 0 != $? ] ; then
+            echo "ERROR: did not find expected annotate warning in $OUT.log"
+            if [ 0 == $KEEP_GOING ] ; then
+                exit 1
+            fi
+        fi
+        # the synthesized lines are not attributed to anyone either
+        grep -E "s\.n\.thetic|unmapped|no (age|owner) data" $OUT.log $OUT/synthesize/test.cpp.gcov.html
+        if [ 0 == $? ] ; then
+            echo "ERROR: unexpected owner/date data or error in $OUT"
+            if [ 0 == $KEEP_GOING ] ; then
+                exit 1
+            fi
+        fi
+        if [ munged == $data ] ; then
+            grep -E "not long enough" $OUT/synthesize/test.cpp.gcov.html
+            if [ 0 != $? ] ; then
+                echo "ERROR: did not find synthesize message in $OUT HTML"
+                if [ 0 == $KEEP_GOING ] ; then
+                    exit 1
+                fi
+            fi
+        fi
+    done
+done
 
 echo lcov $LCOV_OPTS --ignore range -o range.info -a ./munged.info --filter branch
 $COVER $LCOV_TOOL $LCOV_OPTS  --ignore range -o range.info -a ./munged.info --filter branch 2>&1 | tee range.log

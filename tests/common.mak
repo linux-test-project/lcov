@@ -43,7 +43,9 @@ VERSION_SCRIPT=$(SCRIPTDIR)/P4version.pm,--local-edit,$(ROOT_DIR)
 endif
 
 ifneq ($(COVER_DB),)
-export PERL_COVER_ARGS := -MDevel::Cover=-db,$(COVER_DB),-coverage,statement,branch,condition,subroutine,-silent,1
+# LcovTestCover is Devel::Cover, with a separate database ($(COVER_DB)_pp) for
+#   the processes which run with LCOV_PURE_PERL set:  see tests/lib/LcovTestCover.pm
+export PERL_COVER_ARGS := -I$(TOPDIR)lib -MLcovTestCover=-db,$(COVER_DB),-coverage,statement,branch,condition,subroutine,-silent,1
 EXEC_COVER := perl ${PERL_COVER_ARGS}
 export COVERAGE_COMMAND = $(shell which coverage 2>&1 > /dev/null ; if [ 0 -eq $$? ] ; then echo coverage ; else echo python3-coverage ; fi )
 PYCOVER = COVERAGE_FILE=$(PYCOV_DB) ${COVERAGE_COMMAND} run --branch --append

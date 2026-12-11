@@ -696,6 +696,31 @@ else
 fi
 
 # -----------------------------------------------------------------------
+# Test 24: 'git blame' output in a form the parser does not know
+#   A repo configured with 'blame.date=short' prints a date without a time or
+#   zone, so no line matches the blame pattern:  every line is annotated
+#   as 'NONE', as a file which is not in git would be
+# -----------------------------------------------------------------------
+REPO24=$(make_git_repo)
+printf 'short one\nshort two\n' > "$REPO24/short.c"
+git -C "$REPO24" add short.c
+fixed_commit "$REPO24" "initial"
+git -C "$REPO24" config blame.date short
+
+OUTPUT=$($GITBLAME "$REPO24/short.c" 2>&1)
+RC=$?
+rm -rf "$REPO24"
+NONE_COUNT=$(echo "$OUTPUT" | grep -c '^NONE|NONE|NONE|')
+if [ $RC -ne 0 ] ; then
+    fail "Test 24 unmatched: expected exit 0, got $RC; output: $OUTPUT"
+elif [ "$NONE_COUNT" -ne 2 ] ; then
+    fail "Test 24 unmatched: expected 2 NONE lines, got $NONE_COUNT:
+$OUTPUT"
+else
+    pass "Test 24: blame lines which do not match are annotated as NONE"
+fi
+
+# -----------------------------------------------------------------------
 # Summary
 # -----------------------------------------------------------------------
 echo ""
@@ -707,7 +732,7 @@ echo "All gitblame tests passed"
 
 if [ "x$COVER" != "x" ] && [ $LOCAL_COVERAGE == 1 ] ; then
     cover ${COVER_DB} > cover.log 2>&1
-    $PERL2LCOV_TOOL -o ${COVER_DB}/perlcov.info ${COVER_DB}
+    $PERL2LCOV_TOOL -o ${COVER_DB}/perlcov.info ${COVER_DB} --ignore unsupported,inconsistent
     $GENHTML_TOOL -o ${COVER_DB}/report ${COVER_DB}/perlcov.info --flat --show-navigation --branch
 fi
 

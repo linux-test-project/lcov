@@ -44,19 +44,16 @@ use gitversion qw(new usage);
 
 my $class = gitversion->new($0, @ARGV);
 # need to check if this is a --compare call or not
-my ($compare, $mapp4, $use_md5, $prefix, $allow_missing, $help);
-if (!GetOptions("--compare"       => \$compare,
-                "--md5"           => \$use_md5,
-                "--p4"            => \$mapp4,
-                '--prefix:s'      => \$prefix,
-                '--allow-missing' => \$allow_missing,
-                '--help'          => \$help) ||
-    $help ||
-    $compare && scalar(@ARGV) != 3
-) {
-    gitversion::usage($help);
-    exit $help ? 0 : 1;
-}
+#   (accept every option which 'new' accepts:  'new' has already exited for
+#   '--help', for anything else, and for a --compare call with the wrong
+#   number of arguments)
+my ($compare, $mapp4, $use_md5, $prefix, $allow_missing, $local_change);
+GetOptions("--compare"       => \$compare,
+           "--md5"           => \$use_md5,
+           "--p4"            => \$mapp4,
+           '--prefix:s'      => \$prefix,
+           '--allow-missing' => \$allow_missing,
+           '--local-change'  => \$local_change);
 
 if ($compare) {
     exit $class->compare_version(@ARGV);

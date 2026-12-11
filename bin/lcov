@@ -170,7 +170,6 @@ our $maxdepth;
 our $no_markers;
 chomp($cwd);
 our $gcov_gkv;           # gcov kernel support version found on machine
-our $opt_derive_func_data;
 our $opt_list_full_path;
 our $opt_no_list_full_path;
 our $opt_list_width        = 80;
@@ -220,7 +219,6 @@ my %lcov_options = ("directory|d|di"     => \$directory,
                     "to-package=s"      => \$to_package,
                     "from-package=s"    => \$from_package,
                     "no-markers"        => \$no_markers,
-                    "derive-func-data"  => \$opt_derive_func_data,
                     "list-full-path"    => \$opt_list_full_path,
                     "no-list-full-path" => \$opt_no_list_full_path,
                     "external"          => \$opt_external,
@@ -360,9 +358,11 @@ if ($lcovutil::lcov_capture && $data_stdout) {
 }
 
 # Determine kernel directory for gcov data
+#   '-k' leaves its subdirectories in @ARGV - but they are subdirectories of
+#   the kernel data, so a kernel capture still needs to locate it
 if (!$from_package &&
     !$directory &&
-    !@ARGV      &&
+    (!@ARGV || ($kernel_directory && $lcovutil::lcov_capture)) &&
     ($lcovutil::lcov_capture || $reset)) {
     ($gcov_gkv, $gcov_dir) = setup_gkv();
 }
@@ -557,7 +557,6 @@ OPTIONS
       --to-package FILENAME       Store unprocessed coverage data in FILENAME
       --from-package FILENAME     Capture from unprocessed data in FILENAME
       --no-markers                Ignore exclusion markers in source code
-      --derive-func-data          Generate function data from line data
       --list-full-path            Print full path during a list operation
       --(no-)external             Include (ignore) data for external files
       --compat MODE=on|off|auto   Set compat MODE (libtool, hammer, split_crc)
@@ -940,9 +939,6 @@ sub lcov_geninfo(@)
     if ($no_markers) {
         push(@param, "--no-markers");
     }
-    if ($opt_derive_func_data) {
-        push(@param, "--derive-func-data");
-    }
     for (my $i = 0; $i < $lcovutil::debug; ++$i) {
         push(@param, "--debug");
     }
@@ -985,9 +981,14 @@ sub lcov_geninfo(@)
     #   so this is really about a '--tempdir' on our command line.
     push(@param, '--tempdir', $lcovutil::tmp_dir)
         if ($lcovutil::tmp_dir ne $lcovutil::default_tmp_dir);
+    # the lcov-only keys ('lcov_gcov_dir', 'lcov_list_*') are unknown to
+    #   geninfo, which would reject the whole capture if they were passed on
+    my @geninfo_rc =
+        grep { !(/^\s*([^=\s]+)\s*=/ && exists($lcov_rc_params{$1})) }
+        @lcovutil::opt_rc;
     foreach my $listOpt (['--comment', \@lcovutil::comments],
                          ['--config-file', \@lcovutil::opt_config_files],
-                         ['--rc', \@lcovutil::opt_rc],
+                         ['--rc', \@geninfo_rc],
                          ['--build-directory', \@lcovutil::build_directory],
                          ['--gcov-tool', \@gcov_tool],
                          ['--demangle-cpp', \@lcovutil::cpp_demangle],

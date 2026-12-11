@@ -35,7 +35,7 @@ while [ $# -gt 0 ] ; do
 
         --coverage )
             COVER_DB=$1
-            export PERL_COVER_ARGS="-MDevel::Cover=-db,$(COVER_DB),-coverage,statement,branch,condition,subroutine,-silent,1"
+            export PERL_COVER_ARGS="-I$(cd $(dirname $0)/../lib && pwd) -MLcovTestCover=-db,${COVER_DB},-coverage,statement,branch,condition,subroutine,-silent,1"
             shift
             OPTS="$OPTS $OPT $COVER_DB --keep-going"
             ;;

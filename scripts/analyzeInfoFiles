@@ -43,34 +43,10 @@ sub start
     return $self->[0];
 }
 
-sub finish
-{
-    my $self = shift;
-    return $self->[1];
-}
-
 sub size
 {
     my $self = shift;
     return $self->[1] - $self->[0] + 1;
-}
-
-sub consistent
-{
-    my $self = shift;
-    return !(scalar(@{$self->[2]}) && scalar(@{$self->[3]}));
-}
-
-sub in
-{
-    my $self = shift;
-    return $self->[2];
-}
-
-sub out
-{
-    my $self = shift;
-    return $self->[3];
 }
 
 sub buildCodeKey
