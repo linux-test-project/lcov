@@ -17,6 +17,7 @@ TESTS := \
   misc \
   summary \
   merge \
+  basicBlock \
   demangle \
   gcov-tool \
   branch \

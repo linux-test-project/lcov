@@ -1196,16 +1196,25 @@ LCOV_INLINE void FunctionMap::unionWith(const FunctionMap& that, bool& changed,
         const std::shared_ptr<FunctionEntry> yours = that.findKey(key);
         // An entry is filed under its own start line - insert and relocate set
         // both - so mine, if there is one, starts where yours does.  An alias
-        // with no count is a differential one.
+        // with no count is a differential one.  Inconsistent if your start
+        // or end line is different from mine.
         bool plain = !yours->is_differential();
-        yours->for_each_alias([&](uint32_t, const FunctionAlias& a) {
+        yours->for_each_alias([&](uint32_t name, const FunctionAlias& a) {
             if (a.is_differential())
                 plain = false;
+            else if (plain) {
+                const FunctionEntry* known = findName(name).get();
+                if (nullptr != known && known->line() != key)
+                    plain = false;
+            }
         });
         FunctionEntry* mine = findKey(key).get();
         if (!plain ||
             (nullptr == mine ? nullptr != findName(yours->name_id()).get()
-                             : mine->file_id() != yours->file_id())) {
+                             : (mine->file_id() != yours->file_id() ||
+                                mine->has_end_line() != yours->has_end_line() ||
+                                (mine->has_end_line() &&
+                                 mine->end_line() != yours->end_line())))) {
             deferred.emplace_back(key, -1);
             continue;
         }
