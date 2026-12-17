@@ -9750,61 +9750,97 @@ sub _relocate
     return 1;
 }
 
-sub define_function
+sub _checkName
 {
-    my ($self, $fnName, $start_line, $end_line, $location) = @_;
-    #lcovutil::info("define: $fnName " . $self->$filename() . ":$start_line->$end_line\n");
-    # could check that function ranges within file are non-overlapping
-
+    # Inconsistent if this name is already defined with a different start line
+    # Returns:
+    #   - undef if data is consistent - either the name has not been seen
+    #     before or this name has the same start line in both appearances
+    #   - the entry found under this name (if error detected and ignored)
+    #
+    # Do not emit message if '$quiet' - see FunctionMap::union
+    my ($self, $fnName, $start_line, $location, $quiet) = @_;
     my $data = $self->findName($fnName);
-    if (defined($data) &&
-        #TraceFile::is_language(lcovutil::IS_C, $self->filename()) &&
-        $data->line() != $start_line
-    ) {
-        $location = '"' . $self->filename() . '":' . $start_line
-            unless defined($location);
-        lcovutil::ignorable_error(
+    return undef
+        unless defined($data) &&
+        $data->line() != $start_line;
+    $location = '"' . $self->filename() . '":' . $start_line
+        unless defined($location);
+    lcovutil::ignorable_error(
                    $lcovutil::ERROR_INCONSISTENT_DATA,
                    "$location: duplicate function '$fnName' starts on line \"" .
                        $data->filename() .
                        "\":$start_line but previous definition started on " .
                        $data->line() .
                        MessageContext::context() . '.')
-            unless
-            grep({ $fnName =~ $_ } @lcovutil::suppress_function_patterns);
+        unless $quiet ||
+        grep({ $fnName =~ $_ } @lcovutil::suppress_function_patterns);
+    return $data;
+}
+
+sub _checkEndLine
+{
+    # Inconsistent if entry found at this start line ends somewhere other
+    # than $end_line.
+    # If error is ignored:  keep the largest end line.
+    # Do not emit message if '$quiet' - see FunctionMap::union
+    my ($self, $data, $fnName, $end_line, $quiet) = @_;
+    return
+        if ((defined($end_line) &&
+             defined($data->end_line()) &&
+             $end_line == $data->end_line()) ||
+            (!defined($end_line) && !defined($data->end_line())));
+    lcovutil::ignorable_error($lcovutil::ERROR_INCONSISTENT_DATA,
+                              "mismatched end line for $fnName at " .
+                                  $self->filename() . ":" .
+                                  $data->line() . ": "
+                                  .
+                                  (defined($data->end_line()) ?
+                                       $data->end_line() : 'undef') .
+                                  " -> " .
+                                  (defined($end_line) ? $end_line : 'undef') .
+                                  MessageContext::context())
+        unless $quiet ||
+        grep({ $fnName =~ $_ } @lcovutil::suppress_function_patterns);
+    # pick the highest end line if we didn't error out
+    $data->set_end_line($end_line)
+        if (defined($end_line) &&
+            (!defined($data->end_line()) || $end_line > $data->end_line()));
+}
+
+sub _checkDefinition
+{
+    # an entry from some other map:  is any of its names defined here at a
+    #   different start line?  intersect and difference compare definitions
+    #   by start line, so that function would silently fail to match
+    my ($self, $entry, $quiet) = @_;
+    foreach my $alias ($entry->aliasNames()) {
+        $self->_checkName($alias, $entry->line(), undef, $quiet);
+    }
+}
+
+sub define_function
+{
+    my ($self, $fnName, $start_line, $end_line, $location, $quiet) = @_;
+    #lcovutil::info("define: $fnName " . $self->$filename() . ":$start_line->$end_line\n");
+    # Languages which support nested functions or lambdas may have overlapping
+    # ranges (but the smaller one should be entirely contained within the
+    # larger)
+
+    my $data = $self->_checkName($fnName, $start_line, $location, $quiet);
+    if (defined($data)) {
         # if ignored, just return the function we already have -
-        # record the function location as the smallest line number we saw
-        $self->_relocate($data, $start_line) if ($start_line < $data->line());
+        # record the function location as the smallest start line number we
+        # saw - unless some other function is already there
+        $self->_relocate($data, $start_line)
+            if ($start_line < $data->line() &&
+                !defined($self->findKey($start_line)));
         return $data;
     }
 
     $data = $self->findKey($start_line);
     if (defined($data)) {
-        unless ((defined($end_line) &&
-                 defined($data->end_line()) &&
-                 $end_line == $data->end_line()) ||
-                (!defined($end_line) && !defined($data->end_line()))
-        ) {
-            lcovutil::ignorable_error($lcovutil::ERROR_INCONSISTENT_DATA,
-                                      "mismatched end line for $fnName at " .
-                                          $self->filename() .
-                                          ":$start_line: "
-                                          .
-                                          (defined($data->end_line()) ?
-                                               $data->end_line() : 'undef') .
-                                          " -> "
-                                          .
-                                          (defined($end_line) ? $end_line :
-                                               'undef') .
-                                          MessageContext::context())
-                unless
-                grep({ $fnName =~ $_ } @lcovutil::suppress_function_patterns);
-            # pick the highest end line if we didn't error out
-            $data->set_end_line($end_line)
-                if (defined($end_line) &&
-                    (!defined($data->end_line()) ||
-                     $end_line > $data->end_line()));
-        }
+        $self->_checkEndLine($data, $fnName, $end_line, $quiet);
     } else {
         $data = $self->_insert($fnName, $start_line, $end_line);
     }
@@ -9955,7 +9991,10 @@ sub add_count
 
 sub union
 {
-    my ($self, $that) = @_;
+    # '$quiet':  merge without reporting an inconsistent definition
+    #   We don't want duplicate messages from the per-testcase map for
+    #   inconsistencies already reported from the summary map
+    my ($self, $that, $quiet) = @_;
 
     my $changed = 0;
     my @keys;
@@ -9983,9 +10022,8 @@ sub union
         my $thisData = $self->findKey($key);
         if (!defined($thisData)) {
             $thisData =
-                $self->define_function($thatData->name(),
-                                       $thatData->line(),
-                                       $thatData->end_line());
+                $self->define_function($thatData->name(), $thatData->line(),
+                                       $thatData->end_line(), undef, $quiet);
             $changed = 1;    # something new...
         } else {
             if (!($thisData->line() == $thatData->line()
@@ -9999,10 +10037,16 @@ sub union
                                               $thatData->line());
                 next;
             }
+            # look for end-line inconsistency
+            $self->_checkEndLine($thisData, $thatData->name(),
+                                 $thatData->end_line(), $quiet);
         }
         # merge in all the new aliases
         foreach my $alias ($thatData->aliasNames()) {
             my $yours = $thatData->alias($alias);
+            # check whether I already know any of your aliases but
+            #   my version has a different start line
+            $self->_checkName($alias, $thisData->line(), undef, $quiet);
             if ($thisData->addAlias($alias, $yours->count())) {
                 $changed = 1;
             }
@@ -10036,13 +10080,17 @@ sub union
 
 sub intersect
 {
-    my ($self, $that) = @_;
+    # '$quiet':  see FunctionMap::union
+    my ($self, $that, $quiet) = @_;
 
     my $changed = 0;
     foreach my $key ($self->keylist()) {
         my $me     = $self->findKey($key);
         my $yourFn = $that->findKey($key);
+        $that->_checkDefinition($me, $quiet);
         if (defined($yourFn)) {
+            # keep the larger end line - same as define_function
+            $self->_checkEndLine($me, $me->name(), $yourFn->end_line(), $quiet);
             # intersect operation:  keep only the common aliases
             my @remove;
             foreach my $alias ($me->aliasNames()) {
@@ -10082,14 +10130,18 @@ sub intersect
 
 sub difference
 {
-    my ($self, $that) = @_;
+    # '$quiet':  see FunctionMap::union
+    my ($self, $that, $quiet) = @_;
 
     my $changed = 0;
     foreach my $key ($self->keylist()) {
         my $you = $that->findKey($key);
+        my $me  = $self->findKey($key);
+        $that->_checkDefinition($me, $quiet);
         if (defined($you)) {
+            # keep the larger end line - same as define_function
+            $self->_checkEndLine($me, $me->name(), $you->end_line(), $quiet);
             # just remove the common aliases...
-            my $me = $self->findKey($key);
             my @remove;
             foreach my $alias ($you->aliasNames()) {
                 if (defined($me->alias($alias))) {
@@ -11541,13 +11593,13 @@ sub merge
 
     if ($op == UNION) {
         foreach my $name ($info->testfnc()->keylist()) {
-            if (&$funcOp($self->testfnc($name), $info->testfnc($name))) {
+            if (&$funcOp($self->testfnc($name), $info->testfnc($name), 1)) {
                 $changed = 1;
             }
         }
     } else {
         foreach my $name ($self->testfnc()->keylist()) {
-            if (&$funcOp($self->testfnc($name), $info->func())) {
+            if (&$funcOp($self->testfnc($name), $info->func(), 1)) {
                 $changed = 1;
             }
         }
