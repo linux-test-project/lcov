@@ -10,8 +10,13 @@ fi
 # Test binary serialization for CountData
 echo "Testing CountData binary serialization..."
 
-# Check if XS is loaded
-perl -I$LCOV_HOME/lib/LcovUtil/blib/lib -I$LCOV_HOME/lib/LcovUtil/blib/arch -e '
+# Check if XS is loaded - for this perl
+XS_INC=`xs_inc`
+if [ -z "$XS_INC" ] ; then
+    echo "Skipping test - XS not built for this perl"
+    exit 0
+fi
+perl $XS_INC -e '
 use LcovUtil;
 unless ($LcovUtil::XS_LOADED) {
     print "SKIP: XS not loaded\n";
@@ -45,7 +50,7 @@ fi
 echo "PASS: serializer does not depend on <endian.h>"
 
 # Run serialization tests
-perl $PERL_COVER_ARGS -I$LCOV_HOME/lib/LcovUtil/blib/lib -I$LCOV_HOME/lib/LcovUtil/blib/arch - <<'EOF'
+perl $PERL_COVER_ARGS $XS_INC - <<'EOF'
 use strict;
 use warnings;
 use LcovUtil;

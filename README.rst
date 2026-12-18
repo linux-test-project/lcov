@@ -288,6 +288,21 @@ implementation at run time even when the extension is available;  this is
 useful for confirming that a behavior difference is or is not attributable to
 the accelerated path.
 
+The compiled XS extension is specific to a particular Perl version.
+If you want the lcov XS extension to support more than one Perl version, set
+``XS_PERLS`` to the list of ``perl`` executables that you want to support::
+
+    make XS_PERLS="/usr/bin/perl /opt/perl-5.42/bin/perl" install
+
+If ``XS_PERLS`` is not set, then the default is to build the extension for the
+``perl`` found in your ``$PATH``.
+
+Each build is labelled with the Perl version and architecture and installed in
+``lib/LcovUtil/xs/<version>-<archname>``.  At run time, lcov loads the build
+which matches the Perl it is running in.  If no matching version is found, it
+uses the pure-Perl implementation and variable ``$lcovutil::XS_LOAD_ERROR`` is
+set to the list of extensions found and the Perl version they correspond to.
+
 
 .. _section-4-user-space:
 

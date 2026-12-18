@@ -125,6 +125,7 @@ clean:
 	find . \( -name '*.tdy' -o -name '*.orig' -o -name '*.rej' \) -a -type f | xargs rm -f
 ifndef LCOV_NO_XS
 	[ ! -f lib/LcovUtil/Makefile ] || $(MAKE) -C lib/LcovUtil clean
+	$(RM) -r lib/LcovUtil/xs lib/LcovUtil/blib
 endif
 
 ifdef LCOV_NO_DOC
@@ -149,7 +150,6 @@ ifdef LCOV_NO_XS
 xs_lib:
 else
 XSDIR = $(CURDIR)/lib/LcovUtil
-XS_DLEXT = $(shell perl -MConfig -e 'print $$Config{dlext}')
 
 # Toolchain for the XS extension.  The C++ sources need a C++20-capable
 # compiler, but the default g++ on PATH is frequently older than that - notably
@@ -163,12 +163,51 @@ XS_DLEXT = $(shell perl -MConfig -e 'print $$Config{dlext}')
 # module, sourcing a setup script, whatever the site requires - is the caller's
 # job, not this Makefile's:  those mechanisms are specific to the machine lcov
 # happens to be built on, and this Makefile ships to everyone.
-XS_BUILD_CMD = COVERAGE=$(COVERAGE) LCOV_CXX="$(LCOV_CXX)"      \
-	  perl Makefile.PL && $(MAKE) -C $(CURDIR)/lib/LcovUtil
+#
+# The lcov XS extension can only be loaded into the perl it was built with.
+# Set XS_PERLS to the perls you want to build with - e.g.,
+#     make xs_lib XS_PERLS="/usr/bin/perl /opt/perl-5.42/bin/perl"
+# (default:  the 'perl' on PATH).  Each build is labelled with its perl version
+# and saved in lib/LcovUtil/xs/<tag>.
+# On startup, lcovutil.pm loads the extension built for the perl we are running
+# in, or falls back to the pure Perl implementation if no matching extension
+# is found.
+# 'lib/LcovUtil/blib' is the most recent of the builds (and is labelled as for
+# no perl while a build is in progress - so that a failed build is not
+# loaded).  A build is redone if the sources are newer than the build.
+XS_PERLS ?= perl
+XS_SOURCES = $(wildcard $(XSDIR)/*.hpp $(XSDIR)/*.cpp) $(XSDIR)/LcovUtil.xs \
+	$(XSDIR)/Makefile.PL
+# the label of the builds which 'perl' can load:  lcovutil.pm's own, so the
+#   build and the search agree
+XS_TAG_CMD = LCOV_PURE_PERL=1 $$p -I$(CURDIR)/lib \
+	-e 'require lcovutil; print lcovutil::xs_perl_tag()'
 
-xs_lib: $(XSDIR)/*.hpp $(XSDIR)/*.cpp $(XSDIR)/LcovUtil.xs $(XSDIR)/Makefile.PL
-	( cd lib/LcovUtil && $(XS_BUILD_CMD) )
-	touch $@
+.PHONY: xs_lib
+xs_lib:
+	@set -e ; for p in $(XS_PERLS) ; do                                 \
+	  tag=`$(XS_TAG_CMD)` || tag='' ;                                   \
+	  if [ -z "$$tag" ] ; then                                          \
+	    echo "XS_PERLS: '$$p' cannot run lib/lcovutil.pm" >&2 ;         \
+	    exit 1 ;                                                        \
+	  fi ;                                                              \
+	  stamp=$(XSDIR)/xs/$$tag/perl_tag ;                                \
+	  if [ -f $$stamp ] &&                                              \
+	     [ -z "`find $(XS_SOURCES) -newer $$stamp`" ] ; then            \
+	    echo "  XS extension for perl $$tag is up to date" ;            \
+	    continue ;                                                      \
+	  fi ;                                                              \
+	  echo "  BUILD   XS extension for perl $$tag ($$p)" ;              \
+	  mkdir -p $(XSDIR)/blib ;                                          \
+	  echo "(unfinished build for $$tag)" > $(XSDIR)/blib/perl_tag ;    \
+	  ( cd $(XSDIR) &&                                                  \
+	    COVERAGE=$(COVERAGE) LCOV_CXX="$(LCOV_CXX)" $$p Makefile.PL &&  \
+	    $(MAKE) -C $(XSDIR) ) ;                                         \
+	  echo $$tag > $(XSDIR)/blib/perl_tag ;                             \
+	  rm -rf $(XSDIR)/xs/$$tag ;                                        \
+	  mkdir -p $(XSDIR)/xs ;                                            \
+	  cp -pR $(XSDIR)/blib $(XSDIR)/xs/$$tag ;                          \
+	done
 endif
 
 install: doc xs_lib
@@ -237,12 +276,18 @@ endif
 
 ifndef LCOV_NO_XS
 	$(call echocmd,"  INSTALL XS extension")
-	$(INSTALL) -d -m 755 $(LIB_INST_DIR)/LcovUtil/blib/lib
-	$(INSTALL) -m 644 lib/LcovUtil/blib/lib/LcovUtil.pm \
-		$(LIB_INST_DIR)/LcovUtil/blib/lib/LcovUtil.pm
-	$(INSTALL) -d -m 755 $(LIB_INST_DIR)/LcovUtil/blib/arch/auto/LcovUtil
-	$(INSTALL) -m 755 lib/LcovUtil/blib/arch/auto/LcovUtil/LcovUtil.$(XS_DLEXT) \
-		$(LIB_INST_DIR)/LcovUtil/blib/arch/auto/LcovUtil/LcovUtil.$(XS_DLEXT)
+	@set -e ; for p in $(XS_PERLS) ; do                                 \
+	  tag=`$(XS_TAG_CMD)` ;                                             \
+	  dlext=`$$p -MConfig -e 'print $$Config{dlext}'` ;                 \
+	  from=lib/LcovUtil/xs/$$tag ;                                      \
+	  to=$(LIB_INST_DIR)/LcovUtil/xs/$$tag ;                            \
+	  echo "  INSTALL $$to" ;                                           \
+	  $(INSTALL) -d -m 755 $$to/lib $$to/arch/auto/LcovUtil ;           \
+	  $(INSTALL) -m 644 $$from/lib/LcovUtil.pm $$to/lib/LcovUtil.pm ;   \
+	  $(INSTALL) -m 755 $$from/arch/auto/LcovUtil/LcovUtil.$$dlext      \
+	    $$to/arch/auto/LcovUtil/LcovUtil.$$dlext ;                      \
+	  $(INSTALL) -m 644 $$from/perl_tag $$to/perl_tag ;                 \
+	done
 endif
 
 

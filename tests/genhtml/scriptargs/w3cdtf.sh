@@ -16,6 +16,8 @@ set +x
 #   1. the run succeeds, says that it fell back, and gives every line the
 #      same age (and so the same age bin) as the run which used the package
 #   2. a date in none of those forms is an error
+#   When the package is not installed, there is no reference run to compare
+#   against:  then 1 checks only that the local parser bins the lines
 # ============================================================================
 
 source ../../common.tst
@@ -115,11 +117,18 @@ bins()
     grep -oE 'title="[^"]*days[^"]*"' $1/index.html | sort | uniq -c
 }
 
-echo "*** reference run, with DateTime::Format::W3CDTF"
-W3_DATES=`pwd`/w3_dates.txt $COVER $GENHTML_TOOL $OPTS -o w3_ref > w3_ref.log 2>&1 ||
-    fail "reference run failed"
-grep -q 'falling back to local implementation' w3_ref.log &&
-    fail "the reference run did not use the package"
+if perl -MDateTime::Format::W3CDTF -e 1 >/dev/null 2>&1 ; then
+    HAVE_W3CDTF=1
+    echo "*** reference run, with DateTime::Format::W3CDTF"
+    W3_DATES=`pwd`/w3_dates.txt $COVER $GENHTML_TOOL $OPTS -o w3_ref \
+        > w3_ref.log 2>&1 ||
+        fail "reference run failed"
+    grep -q 'falling back to local implementation' w3_ref.log &&
+        fail "the reference run did not use the package"
+else
+    HAVE_W3CDTF=0
+    echo "*** SKIP: DateTime::Format::W3CDTF is not installed - no reference run"
+fi
 
 echo "*** 1: the local parser, every accepted form"
 W3_DATES=`pwd`/w3_dates.txt PERL5LIB=`pwd`/w3cdtf_stub${PERL5LIB:+:$PERL5LIB} \
@@ -127,14 +136,16 @@ W3_DATES=`pwd`/w3_dates.txt PERL5LIB=`pwd`/w3cdtf_stub${PERL5LIB:+:$PERL5LIB} \
     fail "1: run with the local parser failed"
 grep -q 'package DateTime::Format::W3CDTF is not available - falling back to local implementation' w3_local.log ||
     fail "1: fallback to the local parser not reported"
-bins w3_ref > w3_ref.bins
 bins w3_local > w3_local.bins
 # the dates span more than one bin
-if [ `grep -c 'coverage summary for the period' w3_ref.bins` -lt 3 ] ; then
-    fail "1: expected lines in at least 3 age bins in the reference report"
+if [ `grep -c 'coverage summary for the period' w3_local.bins` -lt 3 ] ; then
+    fail "1: expected lines in at least 3 age bins in the local parser report"
 fi
-diff w3_ref.bins w3_local.bins ||
-    fail "1: the local parser gave lines different ages"
+if [ 1 == $HAVE_W3CDTF ] ; then
+    bins w3_ref > w3_ref.bins
+    diff w3_ref.bins w3_local.bins ||
+        fail "1: the local parser gave lines different ages"
+fi
 
 echo "*** 2: a date the local parser does not accept"
 echo "$DATES" | sed -e '3s/.*/2003-04-05 07:08/' > w3_bad.txt

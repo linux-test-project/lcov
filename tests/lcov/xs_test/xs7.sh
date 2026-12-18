@@ -153,6 +153,106 @@ check_silent ci.err \
     "ERROR: lcovutil.pm reloaded as LcovUtil.pm (case-insensitive lookup)"
 
 # --------------------------------------------------------------------------
+# which XS build is chosen.  'make xs_lib XS_PERLS=...' builds the extension
+# for several perls, labels each build (a 'perl_tag' file) with the
+# corresponding perl version, then stores the build in LcovUtil/xs/<tag>.
+# LcovUtil/blib is the latest build.
+# An extension built for a different perl cannot be loaded - perl exits - so
+# lcovutil.pm has to select the build by its label before loading anything:
+#   blib if it is for this perl or not labelled, else xs/<tag>, else none.
+# Checked on hand-made layouts, by asking find_xs_build directly
+# --------------------------------------------------------------------------
+TAG=`LCOV_PURE_PERL=1 perl -I"$LCOV_HOME_PARENT/lib" \
+        -e 'require lcovutil; print lcovutil::xs_perl_tag()'`
+if [ -z "$TAG" ] ; then
+    fail "ERROR: no xs_perl_tag"
+fi
+# 'build DIR [TAG]':  a (fake) build in DIR, labelled TAG if given
+build()
+{
+    mkdir -p $1/lib $1/arch
+    if [ $# -gt 1 ] ; then
+        echo "$2" > $1/perl_tag
+    fi
+}
+# 'expect_build LAYOUT BUILD REASON':  find_xs_build in LAYOUT returns BUILD
+#   ('-' for none) and a reason which matches the pattern REASON
+expect_build()
+{
+    local out
+    out=`LCOV_PURE_PERL=1 perl $PERL_COVER_ARGS -I"$LCOV_HOME_PARENT/lib" -e '
+        require lcovutil;
+        my ($build, $why) = lcovutil::find_xs_build($ARGV[0]);
+        print(($build // "-") . "|$why");' $1 2> $1.err`
+    if [ "${out%%|*}" != "$2" ] ||
+       ! echo "${out#*|}" | grep -q -E -- "$3" ; then
+        fail "ERROR: $1: expected build '$2' and reason '$3', got '$out'"
+    fi
+    check_silent $1.err "ERROR: unexpected stderr from find_xs_build ($1)"
+}
+rm -rf sel
+mkdir -p sel/none
+expect_build sel/none - \
+    "^XS extension not built for perl $TAG \\(no 'sel/none/blib'; no 'sel/none/xs/$TAG'\\)\$"
+# a build from before builds were labelled is used as it was
+build sel/old/blib
+expect_build sel/old sel/old/blib '^$'
+build sel/this/blib $TAG
+expect_build sel/this sel/this/blib '^$'
+# the latest build is for another perl, and there is none for this one
+build sel/other/blib 5.0.0-bogus
+build sel/other/xs/5.0.0-bogus 5.0.0-bogus
+expect_build sel/other - \
+    "'sel/other/blib' is for perl 5.0.0-bogus; no 'sel/other/xs/$TAG'"
+# ..and there is
+build sel/both/blib 5.0.0-bogus
+build sel/both/xs/$TAG $TAG
+expect_build sel/both sel/both/xs/$TAG '^$'
+# an unfinished build:  'make xs_lib' labels blib as for no perl until it is
+#   done.  And a label with nothing in it is not this perl either
+build sel/unfinished/blib "(unfinished build for $TAG)"
+expect_build sel/unfinished - "'sel/unfinished/blib' is for perl \\(unfinished"
+build sel/empty/blib
+: > sel/empty/blib/perl_tag
+expect_build sel/empty - "'sel/empty/blib' is for perl ; "
+
+# ..and that lcovutil.pm then loads the one it chose:  the latest build is a
+#   stand-in which cannot be loaded, labelled as for another perl, and the
+#   real one is in xs/<tag>.  Not run under $PERL_COVER_ARGS, for the reason
+#   given above (a copy of lcovutil.pm)
+REAL_BUILD=`LCOV_PURE_PERL=1 perl -I"$LCOV_HOME_PARENT/lib" -e '
+    require lcovutil;
+    my ($build) = lcovutil::find_xs_build($ARGV[0]);
+    print($build // "");' "$LCOV_HOME_PARENT/lib/LcovUtil"`
+if [ "1" != "$XS_AVAILABLE" ] || [ -z "$REAL_BUILD" ] ; then
+    echo "NOTE: XS extension not built - skipping the load from xs/<tag>"
+else
+    mkdir -p sel/load/LcovUtil/xs
+    cp "$LCOVUTIL_PM" sel/load/lcovutil.pm
+    cp -pR "$REAL_BUILD" sel/load/LcovUtil/xs/$TAG
+    cp -pR "$REAL_BUILD" sel/load/LcovUtil/blib
+    for so in `find sel/load/LcovUtil/blib/arch -type f -name 'LcovUtil.*'` ; do
+        echo 'not a shared object' > $so
+    done
+    echo 5.0.0-bogus > sel/load/LcovUtil/blib/perl_tag
+    OUT=`(unset PERL5LIB ; perl -I sel/load -e "$PROBE") 2> load.err`
+    if [ '1|' != "$OUT" ] ; then
+        cat load.err
+        fail "ERROR: expected the extension from xs/$TAG, got '$OUT'"
+    fi
+    check_silent load.err "ERROR: unexpected stderr loading from xs/$TAG"
+    # ..and without it, the silent fallback - not the stand-in
+    rm -rf sel/load/LcovUtil/xs
+    OUT=`(unset PERL5LIB ; perl -I sel/load -e "$PROBE") 2> noload.err`
+    RC=$?
+    case "$OUT" in
+        "0|XS extension not built for perl $TAG ("*'is for perl 5.0.0-bogus'*) ;;
+        *) fail "ERROR: expected fallback past the other perl's build, got rc=$RC '$OUT'" ;;
+    esac
+    check_silent noload.err "ERROR: fallback past another perl's build should be silent"
+fi
+
+# --------------------------------------------------------------------------
 # an older C++ runtime earlier on the library search path must not stop the
 # extension from loading
 #

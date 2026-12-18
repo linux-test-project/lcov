@@ -45,6 +45,10 @@ my $cxx = $ENV{LCOV_CXX} || $ENV{CXX} || 'g++';
 {
     my $lib_dir = File::Spec->catdir($FindBin::Bin, File::Spec->updir());
     local @INC = ($lib_dir, @INC);
+    # ..and not the extension:  a build left from another perl cannot be
+    # loaded into this one (perl exits on the mismatch), and the build being
+    # made here is not finished
+    local $ENV{LCOV_PURE_PERL} = 1;
     # We only want the error ids, but loading lcovutil.pm also computes its
     # $VERSION by running get_version.sh, which it looks for beside the tool
     # that loaded it -- this directory, not bin/, when the loader is this

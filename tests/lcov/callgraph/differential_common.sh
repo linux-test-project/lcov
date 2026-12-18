@@ -45,6 +45,8 @@ fail()
     fi
 }
 
+NO_W3CDTF='package DateTime::Format::W3CDTF is not available'
+
 runGenhtml()
 {
     # runGenhtml label args...
@@ -56,8 +58,11 @@ runGenhtml()
         fail $label "genhtml failed:" `grep -E 'ERROR|WARNING' $label.log`
         return 1
     fi
-    if grep -q -E '(ERROR|WARNING)' $label.log ; then
-        fail $label "unexpected message:" `grep -E 'ERROR|WARNING' $label.log`
+    #   ..except that a perl without DateTime::Format::W3CDTF says so, and
+    #   parses the annotation dates itself - which is not what this checks
+    if grep -v -F "$NO_W3CDTF" $label.log | grep -q -E '(ERROR|WARNING)' ; then
+        fail $label "unexpected message:" \
+            `grep -v -F "$NO_W3CDTF" $label.log | grep -E 'ERROR|WARNING'`
         return 1
     fi
     return 0
