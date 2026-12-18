@@ -20520,9 +20520,75 @@ lcovutil::init_filters();
 # Optionally load C++ XS acceleration for MapData and CountData.
 # Controlled by LCOV_PURE_PERL=1 env var (forces pure Perl).
 # The XS module is searched relative to this file's directory.
+#
+# An extension can only be loaded into the perl it was built for:
+# each build holds a key derived from that perl's version and configuration,
+# which perl compares to its own as the shared object boots.  The loader
+# cannot catch a mismatch because perl prints "loadable library and perl
+# binaries are mismatched" and exits if it sees a mismatch - so the build has
+# to be selected before anything is loaded.
+# 'make xs_lib' can build the extension for several perls (XS_PERLS).  It
+# labels each build with the 'xs_perl_tag' of the perl which built it, and
+# stores each build in LcovUtil/xs/<tag>.
+# The extension search order is:
+#   LcovUtil/blib      - the most recent build.
+#                        Used if the extension was built for this perl or if
+#                        the extension doesn't say which perl it is for
+#   LcovUtil/xs/<tag>  - the build for this perl
+# If no match is found, use pure Perl.
 {
 
     package lcovutil;
+
+    # The label of the builds of the extension which this perl can load.
+    #   Stricter than the boot key perl checks - a maintenance release would
+    #   do - but a build which is not used costs no more than a rebuild.  The
+    #   top-level Makefile asks this sub for the label, so the build and the
+    #   search agree
+    sub xs_perl_tag
+    {
+        return "$Config{version}-$Config{archname}";
+    }
+
+    # find_xs_build(dir):  the build of the extension below 'dir' (LcovUtil)
+    #   to load into this perl - or, if none is found, why not:
+    #   ($build, '') or (undef, $reason).  $build has the 'lib' and 'arch'
+    #   directories to put on @INC.
+    sub find_xs_build
+    {
+        my $xs_dir = shift;
+        my $tag    = xs_perl_tag();
+        my @skipped;
+        foreach my $build (File::Spec->catdir($xs_dir, 'blib'),
+                           File::Spec->catdir($xs_dir, 'xs', $tag)) {
+            # Try the extension only if it was built.  On a case-insensitive
+            # filesystem (macOS APFS, Windows NTFS), the @INC search for
+            # 'LcovUtil' finds 'lib/lcovutil.pm' - which is then loaded again,
+            # generating a boatload of warnings as every subroutine is
+            # redefined.
+            unless (-d File::Spec->catdir($build, 'lib') &&
+                    -d File::Spec->catdir($build, 'arch')) {
+                push(@skipped, "no '$build'");
+                next;
+            }
+            my $label = File::Spec->catfile($build, 'perl_tag');
+            if (open(my $f, '<', $label)) {
+                my $built_for = <$f>;
+                close($f);
+                $built_for = '' unless defined($built_for);
+                chomp($built_for);
+                if ($built_for ne $tag) {
+                    push(@skipped, "'$build' is for perl $built_for");
+                    next;
+                }
+            }
+            return ($build, '');
+        }
+        return (undef,
+                "XS extension not built for perl $tag (" .
+                    join('; ', @skipped) . ')');
+    }
+
     our $XS_LOADED = 0;
     # Why the extension did not load, or '' if it did (or if LCOV_PURE_PERL
     # asked us not to try).  The fallback below is silent by design, so this is
@@ -20532,17 +20598,14 @@ lcovutil::init_filters();
     # to confirm that each of its legs really ran the backend it intended to.
     our $XS_LOAD_ERROR = '';
     unless ($ENV{LCOV_PURE_PERL}) {
-        # Try lib/LcovUtil relative to the lcovutil.pm file itself
-        my $self_dir = File::Basename::dirname(__FILE__);
-        my $xs_blib  = File::Spec->catdir($self_dir, 'LcovUtil', 'blib', 'lib');
-        my $xs_arch = File::Spec->catdir($self_dir, 'LcovUtil', 'blib', 'arch');
-        # Try the extension only if it was built.  On a case-insensitive
-        # filesystem (macOS APFS, Windows NTFS), the @INC search for
-        # 'LcovUtil' finds 'lib/lcovutil.pm' - which is then loaded again,
-        # generating a boatload of warnings as every subroutine is redefined.
-        if (-d $xs_blib && -d $xs_arch) {
-            # Add blib paths to @INC so XSLoader can find the .so
-            unshift @INC, $xs_blib, $xs_arch;
+        my ($build, $why) =
+            find_xs_build(
+             File::Spec->catdir(File::Basename::dirname(__FILE__), 'LcovUtil'));
+        if (defined($build)) {
+            # Add the build to @INC so XSLoader can find the .so
+            unshift(@INC,
+                    File::Spec->catdir($build, 'lib'),
+                    File::Spec->catdir($build, 'arch'));
             eval {
                 no warnings 'once';
                 require LcovUtil;
@@ -20555,8 +20618,7 @@ lcovutil::init_filters();
             # reason and $@ is empty.
             $lcovutil::XS_LOAD_ERROR ||= $@;
         } else {
-            $lcovutil::XS_LOAD_ERROR =
-                "XS extension not built (no $xs_blib or $xs_arch)";
+            $lcovutil::XS_LOAD_ERROR = $why;
         }
     }
 }

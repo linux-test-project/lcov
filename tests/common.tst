@@ -61,6 +61,23 @@ perl_cover_args()
     echo "-I${LCOV_TEST_LIB} -MLcovTestCover=-db,$1,-coverage,statement,branch,condition,subroutine,-silent,1"
 }
 
+# xs_inc:  the -I options which put the build of the XS extension for the
+#   'perl' on PATH on the include path - the one lcovutil.pm would load - or
+#   nothing when there is no such build.  An extension built for a different
+#   perl must not be put there as perl will exit if it tries to load an
+#   incompatible version
+xs_inc()
+{
+    local build
+    build=`LCOV_PURE_PERL=1 perl -I"$LCOV_HOME/lib" -e '
+        require lcovutil;
+        my ($build) = lcovutil::find_xs_build("$ARGV[0]/lib/LcovUtil");
+        print($build // "");' "$LCOV_HOME"`
+    if [ -n "$build" ] ; then
+        echo "-I$build/lib -I$build/arch"
+    fi
+}
+
 # the coverage databases a testcase writes to DB (for the XS processes) or
 # DB_pp (for the pure-Perl ones).  see 'perl_cover_args'
 cover_dbs()

@@ -32,11 +32,16 @@ fi
 #                hookless BranchData.
 # ---------------------------------------------------------------------------
 
-BLIB="-I$LCOV_HOME/lib/LcovUtil/blib/lib -I$LCOV_HOME/lib/LcovUtil/blib/arch"
+# the build of the extension for this perl
+BLIB=`xs_inc`
 INC="$BLIB -I$LCOV_HOME/lib"
 
 # Is XS even available?  If not, cross-format testing is meaningless (both
 # "modes" would be pure-Perl); skip cleanly.
+if [ -z "$BLIB" ] ; then
+    echo "Skipping test - XS not built for this perl"
+    exit 0
+fi
 perl $INC -e 'use LcovUtil; exit($LcovUtil::XS_LOADED ? 0 : 1);'
 if [ $? != 0 ] ; then
     echo "Skipping test - XS not available"
