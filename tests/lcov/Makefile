@@ -32,7 +32,8 @@ TESTS := \
   coverage \
   names \
   serialization \
-  tempdir
+  tempdir \
+  basic_blocks
 
 
 clean: clean_echo clean_subdirs
