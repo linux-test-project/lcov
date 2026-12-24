@@ -196,42 +196,66 @@ if [ -e mixedcase ] ; then
     fi
 fi
 
-# ..and the frames flavour, whose extra pages refer to each other by name.  The
-#   frameset frames the overview page and the source page, the overview page
-#   links back to the source page and embeds the overview image, and the name all
-#   four of those are written under is lower-cased by 'case_insensitive'
-echo genhtml $DIFFCOV_OPTS --annotate-script `pwd`/annotate.pl --show-noncode -o frames ./current.info --rc case_insensitive=1 --validate
-$COVER $GENHTML_TOOL $DIFFCOV_OPTS --annotate-script `pwd`/annotate.pl --show-noncode -o frames ./current.info --rc case_insensitive=1 $GENHTML_PORT --validate --ignore annotate,source $IGNORE --rc check_existence_before_callback=0 --ignore inconsistent 2>&1 | tee frames.log
+# ..and the frames flavour:  the source page holds the overview pane - the map
+#   of the overview image and the image itself - and the name both are written
+#   under is lower-cased by 'case_insensitive'.  With --show-navigation, the
+#   directory table links to the first line of each category on the source page
+echo genhtml $DIFFCOV_OPTS --annotate-script `pwd`/annotate.pl --show-noncode --show-navigation -o frames ./current.info --rc case_insensitive=1 --validate
+$COVER $GENHTML_TOOL $DIFFCOV_OPTS --annotate-script `pwd`/annotate.pl --show-noncode --show-navigation -o frames ./current.info --rc case_insensitive=1 $GENHTML_PORT --validate --ignore annotate,source $IGNORE --rc check_existence_before_callback=0 --ignore inconsistent 2>&1 | tee frames.log
 if [ 0 != ${PIPESTATUS[0]} ] ; then
     echo "ERROR: case-insensitive genhtml --frames failed"
     if [ 0 == $KEEP_GOING ] ; then
         exit 1
     fi
 fi
-# '--validate' walks the '<a href>' and '<frame src>' links and reports one which
-#   does not resolve as a 'path' error, so a clean run above is most of the check.
-#   It does not parse the '<area href>' entries of the image map, the '<img src>'
-#   of the image itself or the '<link>' to the stylesheet, so check every local
-#   target named by either page directly
+# '--validate' walks the '<a href>' and '<area href>' links - including their
+#   '#anchor' - and reports one which does not resolve as a 'path' error, so a
+#   clean run above is most of the check.  It does not parse the '<img src>' of
+#   the image or the '<link>' to the stylesheet, so check every local target
+#   the source page names directly
 FRAMEDIR=frames/insensitive
+SRCPAGE=$FRAMEDIR/test.cpp.gcov.html
 for f in $FRAMEDIR/test.cpp.gcov.frameset.html $FRAMEDIR/test.cpp.gcov.overview.html ; do
-    if [ ! -f $f ] ; then
-        echo "ERROR: '$f' was not written"
+    # no frames:  the overview is a part of the source page
+    if [ -e $f ] ; then
+        echo "ERROR: '$f' was written"
         if [ 0 == $KEEP_GOING ] ; then
             exit 1
         fi
-        continue
     fi
-    for t in `grep -o -E '(href|src)="[^"#]*"' $f | sed -e 's/^[a-z]*="//' -e 's/"$//' | sort -u` ; do
+done
+if [ ! -f $SRCPAGE ] ; then
+    echo "ERROR: '$SRCPAGE' was not written"
+    if [ 0 == $KEEP_GOING ] ; then
+        exit 1
+    fi
+else
+    for t in `grep -o -E '(href|src)="[^"#]*"' $SRCPAGE | sed -e 's/^[a-z]*="//' -e 's/"$//' | sort -u` ; do
         case $t in http*) continue ;; esac
         if [ ! -f $FRAMEDIR/$t ] ; then
-            echo "ERROR: '$f' names '$t', which was not written"
+            echo "ERROR: '$SRCPAGE' names '$t', which was not written"
             if [ 0 == $KEEP_GOING ] ; then
                 exit 1
             fi
         fi
     done
-done
+    for pattern in 'class="overviewPane"' '<area shape="rect" coords="0,0,[0-9]*,[0-9]*" href="#L[0-9]*"' 'src="test.cpp.gcov.png"' ; do
+        if ! grep -q -E "$pattern" $SRCPAGE ; then
+            echo "ERROR: '$SRCPAGE' has no overview pane '$pattern'"
+            if [ 0 == $KEEP_GOING ] ; then
+                exit 1
+            fi
+        fi
+    done
+fi
+# the directory table links to a line of the source page - which only works if
+#   the source page is not in a frame
+if ! grep -q -E 'href="test.cpp.gcov.html#L[0-9]+"' $FRAMEDIR/index.html ; then
+    echo "ERROR: --frames directory table has no link to a source line"
+    if [ 0 == $KEEP_GOING ] ; then
+        exit 1
+    fi
+fi
 
 # check warning
 echo lcov $LCOV_OPTS --capture --directory . --output-file current.info --substitute 's/test/TEST/g' $IGNORE

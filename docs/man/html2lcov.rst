@@ -276,6 +276,14 @@ was built), so ``html2lcov`` reports it as a non-fatal ``empty`` warning
 (``No source code differences found``) and still exits successfully.  Use
 ``--ignore-errors empty`` to suppress the warning entirely.
 
+The backward compatible support for frameset reports has been removed.
+Older versions of ``genhtml --frames`` wrote each source page into an HTML
+frameset - which current ``genhtml`` no longer uses (see the *--frames* entry in
+:manpage:`genhtml(1)`).  ``html2lcov`` reports a link to a frameset page as a
+``usage`` error.  If the error is ignored (``--ignore-errors usage``), the file
+is skipped.  Please use a previous release of ``html2lcov`` if you need to
+read such a report.
+
 AUTHOR
 ------
 

@@ -517,9 +517,8 @@ sub write_source_prolog(*$$$);
 sub write_source_line(*$$$$$$$);
 sub write_source_epilog(*);
 
-sub write_frameset(*$$$);
-sub write_overview_line(*$$$);
-sub write_overview(*$$$$);
+sub overview_content_start();
+sub overview_pane($$);
 
 # External prototype (defined in genpng)
 sub gen_png($$$$$@);
@@ -1993,8 +1992,6 @@ sub page_link
             return "";
         }
         $page_link .= ".gcov";
-        $page_link .= ".frameset"
-            if ($main::frames);
     } else {
         $page_link =~ s/^$lcovutil::dirseparator_re//;
         $page_link .= $lcovutil::dirseparator . "index";
@@ -2173,10 +2170,7 @@ sub secondaryElementFileData
         $page_link = "";
     } else {
         $name      = $file;
-        $page_link = $name . ".gcov.";
-        $page_link .= "frameset."
-            if $main::frames;
-        $page_link .= $main::html_ext;
+        $page_link = $name . ".gcov." . $main::html_ext;
     }
     $page_link = lc($page_link) if $lcovutil::case_insensitive;
     # pass owner in callback data
@@ -2275,10 +2269,7 @@ sub secondaryElementFileData
         $page_link = "";
     } else {
         $name      = $file;
-        $page_link = $name . ".gcov.";
-        $page_link .= "frameset."
-            if $main::frames;
-        $page_link .= $main::html_ext;
+        $page_link = $name . ".gcov." . $main::html_ext;
     }
     $page_link = lc($page_link) if $lcovutil::case_insensitive;
     # pass bin index in callback data
@@ -8607,7 +8598,6 @@ sub compute_one
         1 < $lcovutil::maxParallelism &&
         !($main::buildSerializableDatabase || $main::show_details)) {
         if ($main::no_sourceview ||
-            $main::frames ||
             !$main::show_tla) {
             $summary->[SummaryInfo::FILE_DETAILS] = undef;
         } elsif ($main::show_tla) {
@@ -9248,7 +9238,7 @@ our $flat         = 0;    # if true: single table of all files in top level
 
 our $sort_tables = 1;   # If set, provide directory listings with sorted entries
 our $no_sort;           # Disable sort
-our $frames;            # If set, use frames for source code view
+our $frames;            # If set, show an overview image beside source view
 our $keep_descriptions; # If set, do not remove unused test case descriptions
 our $suppress_function_aliases;    # if set, don't show list of collapsed
                                    # function aliases
@@ -9766,10 +9756,6 @@ if (defined($frames)) {
         lcovutil::ignorable_warning($lcovutil::ERROR_USAGE,
              "option --frames disabled because --no-sourceview was specified.");
         $frames = undef;
-    } elsif ($show_tla) {
-        lcovutil::info(
-            "Note:  file table to source location navigation hyperlinks are disabled when --frames is enabled\n"
-        );
     }
 }
 
@@ -9989,7 +9975,7 @@ OPERATION
       --save                        Write copy of input files to OUTDIR
 
 HTML OUTPUT
-  -f, --frames                      Use HTML frames for source code view
+  -f, --frames                      Show a clickable overview image beside the source view
   -t, --title TITLE                 Use TITLE as label for current data
       --baseline-title TITLE        Use TITLE as label for baseline data
       --current-date DATE           Use DATE as date label for current data
@@ -10665,7 +10651,7 @@ sub write_function_page($$$$$$$$$$$$$$$)
                          $mcdc, $testcase_mcdc,
                          $base_name, $base_dir,
                          $sort_type);
-    write_html_epilog(*HTML_HANDLE, $base_dir, 1);
+    write_html_epilog(*HTML_HANDLE, $base_dir);
     close(*HTML_HANDLE) or die("unable to close HTML handle: $!\n");
 }
 
@@ -10960,7 +10946,7 @@ END_OF_HTML
           <br>
           </center>
 END_OF_HTML
-    write_html_epilog(*HTML_HANDLE, $base_dir, 1);
+    write_html_epilog(*HTML_HANDLE, $base_dir);
     close(*HTML_HANDLE) or die("unable to close HTML handle: $!\n");
 }
 
@@ -10985,7 +10971,6 @@ sub process_file($$$$$)
     #   then be one long element.  See 'lcovutil::native_path'
     my $base_name = basename(lcovutil::native_path($filename));
     my $base_dir  = get_relative_base_path($rel_dir);
-    my @source;
     my $pagetitle;
     local *HTML_HANDLE;
 
@@ -11184,6 +11169,9 @@ sub process_file($$$$$)
         $pagetitle = "LCOV - $test_title - " .
             File::Spec->catfile($trunc_dir, $base_name);
         write_html_prolog(*HTML_HANDLE, $base_dir, $pagetitle);
+        # --frames:  the rest of the page is a column beside the overview
+        #   pane - see 'overview_pane'
+        write_html(*HTML_HANDLE, overview_content_start()) if $frames;
         write_header(*HTML_HANDLE,
                      'file',
                      [$HDR_SOURCE, 'name', 0],
@@ -11194,11 +11182,31 @@ sub process_file($$$$$)
                      $differentialFunctionMap,
                      $callgraphPages);
 
-        @source = write_source(*HTML_HANDLE, $srcfile, $sumcount,
-                               $checkdata, $fileCovInfo, $funcdata,
-                               $sumbrcount, $mcdc_summary, $base_dir);
+        my ($source, $sourceRowLines) =
+            write_source(*HTML_HANDLE, $srcfile, $sumcount,
+                         $checkdata, $fileCovInfo, $funcdata,
+                         $sumbrcount, $mcdc_summary, $base_dir);
 
-        write_html_epilog(*HTML_HANDLE, $base_dir, 1);
+        my $overview;
+        if ($frames) {
+            # The overview image, and the clickable map of it which is the
+            #   pane at the left edge of the source page.
+            # 'html_create' lower-cases the report-relative name when
+            #   'case_insensitive' is set so image does the same.
+            my $page_base =
+                $lcovutil::case_insensitive ? lc($base_name) : $base_name;
+            my $simplified = defined($main::show_simplifiedColors) &&
+                $main::show_simplifiedColors;
+            my $png = File::Spec->catfile($rel_dir, "$page_base.gcov.png");
+            gen_png(File::Spec->catfile($output_directory, $png),
+                    $main::show_tla && !$simplified,
+                    $main::dark_mode,
+                    $overview_width,
+                    $tab_size,
+                    @$source);
+            $overview = "</div>\n" . overview_pane($page_base, $sourceRowLines);
+        }
+        write_html_epilog(*HTML_HANDLE, $base_dir, $overview);
         close(*HTML_HANDLE) or die("unable to close HTML handle: $!\n");
 
         if ($lcovutil::func_coverage) {
@@ -11334,45 +11342,6 @@ sub process_file($$$$$)
                         Time::HiRes::gettimeofday() - $callgraphStart;
                 }
             }
-        }
-
-        # Additional files are needed in case of frame output
-        if ($frames) {
-            # The frameset, the overview page and the overview image refer to
-            #   each other and to the source page by name, and 'html_create'
-            #   lower-cases the report-relative name it writes under
-            #   'case_insensitive' - so fold the base name once and spell
-            #   all four of them from the result.
-            my $page_base =
-                $lcovutil::case_insensitive ? lc($base_name) : $base_name;
-
-            # Create overview png file
-            my $simplified = defined($main::show_simplifiedColors) &&
-                $main::show_simplifiedColors;
-            my $png = File::Spec->catfile($rel_dir, "$page_base.gcov.png");
-            gen_png(File::Spec->catfile($output_directory, $png),
-                    $main::show_tla && !$simplified,
-                    $main::dark_mode,
-                    $overview_width,
-                    $tab_size,
-                    @source);
-
-            # Create frameset page
-            html_create(*HTML_HANDLE,
-                        File::Spec->catfile(
-                                  $rel_dir, "$page_base.gcov.frameset.$html_ext"
-                        ));
-            write_frameset(*HTML_HANDLE, $base_dir, $page_base, $pagetitle);
-            close(*HTML_HANDLE) or die("unable to close HTML handle: $!\n");
-
-            # Write overview frame
-            html_create(*HTML_HANDLE,
-                        File::Spec->catfile(
-                                  $rel_dir, "$page_base.gcov.overview.$html_ext"
-                        ));
-            write_overview(*HTML_HANDLE, $base_dir, $page_base,
-                           $pagetitle, scalar(@source));
-            close(*HTML_HANDLE) or die("unable to close HTML handle: $!\n");
         }
     }
     my $to = Time::HiRes::gettimeofday();
@@ -13775,10 +13744,6 @@ sub write_file_table_entry(*$$@)
         $main::show_tla       &&
         defined($fileDetails)) {
         $tableHref = "href=\"$file_link#L__LINE__\"";
-        # href to anchor in frame doesn't seem to work in either firefox
-        #   or chrome.  However, this seems like the right syntax.
-        $tableHref = undef    # $tableHref . ' target="source"'
-            if $main::frames;
     }
     # First column: name
     my $nameClass =
@@ -15290,25 +15255,21 @@ END_OF_HTML
 }
 
 #
-# write_html_epilog(filehandle, base_dir[, break_frames])
+# write_html_epilog(filehandle, base_dir[, trailer])
 #
-# Write HTML page footer to FILEHANDLE. BREAK_FRAMES should be set when
-# this page is embedded in a frameset, clicking the URL link will then
-# break this frameset.
+# Write HTML page footer to FILEHANDLE.  TRAILER, if defined, is HTML written
+# after the footer and before the (user specified) epilog - which closes the
+# page body.
 #
 
 sub write_html_epilog(*$;$)
 {
-    my $basedir    = $_[1];
-    my $break_code = "";
+    my $basedir = $_[1];
     my $epilog;
 
-    if (defined($_[2])) {
-        $break_code = " target=\"_parent\"";
-    }
     my $f =
         defined($main::footer) ? $footer :
-        "Generated by: <a href=\"$lcov_url\"$break_code>$lcov_version</a>";
+        "Generated by: <a href=\"$lcov_url\">$lcov_version</a>";
 
     # *************************************************************
 
@@ -15319,6 +15280,7 @@ sub write_html_epilog(*$;$)
           </table>
           <br>
 END_OF_HTML
+    write_html($_[0], $_[2]) if defined($_[2]);
 
     $epilog = $html_epilog;
     $epilog =~ s/\@basedir\@/$basedir/g;
@@ -15327,121 +15289,68 @@ END_OF_HTML
 }
 
 #
-# write_frameset(filehandle, basedir, basename, pagetitle)
+# overview_content_start()
 #
-# 'basename' names the two pages this one frames - need the same name everywhere
+# --frames:  the HTML which opens the column holding the source page - beside
+#   the overview pane at the left edge of the window.  'overview_pane' closes
+#   it.  The layout is in 'style' attributes rather than in gcov.css so that
+#   it does not depend on a user '--css-file' containing rules.
+#   A source line wider than the window scrolls the column, not the page:  the
+#   pane does not move, so the page would scroll underneath it
 #
 
-sub write_frameset(*$$$)
+sub overview_content_start()
 {
-    my $frame_width = $overview_width + 40;
-
-    # *************************************************************
-
-    write_html($_[0], <<END_OF_HTML);
-        <!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Frameset//EN">
-
-        <html lang="en">
-
-        <head>
-          <meta http-equiv="Content-Type" content="text/html; charset=$charset">
-          <title>$_[3]</title>
-          <link rel="stylesheet" type="text/css" href="$_[1]gcov.css">
-        </head>
-
-        <frameset cols="$frame_width,*">
-          <frame src="$_[2].gcov.overview.$html_ext" name="overview">
-          <frame src="$_[2].gcov.$html_ext" name="source">
-          <noframes>
-            <center>Frames not supported by your browser!<br></center>
-          </noframes>
-        </frameset>
-
-        </html>
-END_OF_HTML
-
-    # *************************************************************
+    my $margin = $overview_width + 30;
+    return
+        "<div class=\"overviewContent\" style=\"margin-left: ${margin}px; overflow-x: auto;\">\n";
 }
 
 #
-# sub write_overview_line(filehandle, basename, line, link)
+# overview_pane(basename, rowLines)
 #
+# --frames:  the HTML of the overview pane:  the overview image of the source
+#   page 'basename'.gcov.html, fixed to the left edge of the window, and the
+#   map which makes a click on a row of the image go to that row of the source.
+#   'rowLines' are the source line numbers of the rows of the image - which
+#   may not be the same if lines are elided (see 'write_source').
 #
 
-sub write_overview_line(*$$$)
+sub overview_pane($$)
 {
-    my $y1 = $_[2] - 1;
-    my $y2 = $y1 + $nav_resolution - 1;
+    my ($basename, $rowLines) = @_;
+    my $rows = scalar(@$rowLines);
+    $rows = 1 unless $rows;    # 'gen_png' draws an empty file as one row
     my $x2 = $overview_width - 1;
 
-    # *************************************************************
-
-    write_html($_[0], <<END_OF_HTML);
-            <area shape="rect" coords="0,$y1,$x2,$y2" href="$_[1].gcov.$html_ext#L$_[3]" target="source" alt="overview">
-END_OF_HTML
-
-    # *************************************************************
-}
-
-#
-# write_overview(filehandle, basedir, basename, pagetitle, lines)
-#
-# 'basename' names the source page and the overview image this one links to -
-#   see 'write_frameset'
-#
-
-sub write_overview(*$$$$)
-{
-    my $index;
-    my $max_line = $_[4] - 1;
-    my $offset;
-
-    # *************************************************************
-
-    write_html($_[0], <<END_OF_HTML);
-        <!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
-
-        <html lang="en">
-
-        <head>
-          <title>$_[3]</title>
-          <meta http-equiv="Content-Type" content="text/html; charset=$charset">
-          <link rel="stylesheet" type="text/css" href="$_[1]gcov.css">
-        </head>
-
-        <body>
-          <map name="overview">
-END_OF_HTML
-
-    # *************************************************************
-
-    # Make $offset the next higher multiple of $nav_resolution
-    $offset = ($nav_offset + $nav_resolution - 1) / $nav_resolution;
+    # Make $offset the next higher multiple of $nav_resolution:  a click shows
+    #   the source a bit further up, so that the row clicked is not the
+    #   first one in the window
+    my $offset = ($nav_offset + $nav_resolution - 1) / $nav_resolution;
     $offset = sprintf("%d", $offset) * $nav_resolution;
 
-    # Create image map for overview image
-    for ($index = 1; $index <= $_[4]; $index += $nav_resolution) {
-        # Enforce nav_offset
-        if ($index < $offset + 1) {
-            write_overview_line($_[0], $_[2], $index, 1);
-        } else {
-            write_overview_line($_[0], $_[2], $index, $index - $offset);
-        }
-    }
-
-    # *************************************************************
-    write_html($_[0], <<END_OF_HTML);
-          </map>
-
-          <center>
-          <a href="$_[2].gcov.$html_ext" target="source">Top</a><br><br>
-          <img src="$_[2].gcov.png" width=$overview_width height=$max_line alt="Overview" border=0 usemap="#overview">
-          </center>
-        </body>
-        </html>
+    my $pane = <<END_OF_HTML;
+          <div class="overviewPane" style="position: fixed; top: 0; bottom: 0; left: 0; width: ${overview_width}px; padding: 0 10px; overflow-y: auto; text-align: center;">
+          <map name="overview">
 END_OF_HTML
-
-    # *************************************************************
+    for (my $index = 1; $index <= $rows; $index += $nav_resolution) {
+        my $y1     = $index - 1;
+        my $y2     = $y1 + $nav_resolution - 1;
+        my $target = $index - $offset;
+        $target = 1 if $target < 1;
+        # zero or none:  no row of the page is a line of the source
+        my $line = $rowLines->[$target - 1];
+        my $href = $line ? "#L$line" : '#top';
+        $pane .=
+            "            <area shape=\"rect\" coords=\"0,$y1,$x2,$y2\" href=\"$href\" alt=\"overview\">\n";
+    }
+    $pane .= <<END_OF_HTML;
+          </map>
+          <a href="#top">Top</a><br><br>
+          <img src="$basename.gcov.png" width=$overview_width height=$rows alt="Overview" border=0 usemap="#overview">
+          </div>
+END_OF_HTML
+    return $pane;
 }
 
 sub max($$)
@@ -15938,11 +15847,9 @@ sub write_header(*$$$$$$$;$)
             if $isAbsolutePath;
 
         $base_dir = get_relative_base_path($dir_name);
-        # if using frames, to break frameset when clicking any of the links
-        my $parent = $frames ? " target=\"_parent\"" : "";
         $view =
             "<a href=\"$base_dir" .
-            "index.$html_ext\"$parent title=\"Click to go to top-level\">" .
+            "index.$html_ext\" title=\"Click to go to top-level\">" .
             "$overview_title</a> - ";
         # The name of the file is the way back to its source view, so that the
         #   link strip after it has only the detail pages to name.  Plain text on
@@ -15951,7 +15858,7 @@ sub write_header(*$$$$$$$;$)
         $baseLink =
             '<a href="' .
             pageName($base_name, 'gcov') .
-            "\"$parent title=\"Click to go to source detail\">$esc_base_name</a>"
+            "\" title=\"Click to go to source detail\">$esc_base_name</a>"
             if $type != $HDR_SOURCE;
         if ($main::flat) {
             # for flat view, point only to the top-level and show path
@@ -15959,11 +15866,10 @@ sub write_header(*$$$$$$$;$)
             $view .= File::Spec->catfile($esc_dir_name, $baseLink);
         } else {
             if ($main::hierarchical) {
-                $html_path =~ s/<a/<a$parent/g;
                 $view .= $html_path;
             } else {
                 $view .=
-                    "<a href=\"index.$html_ext\"$parent title=\"Click to go to directory $esc_dir_name\">$esc_dir_name</a>";
+                    "<a href=\"index.$html_ext\" title=\"Click to go to directory $esc_dir_name\">$esc_dir_name</a>";
             }
             $view .= " - $baseLink";
         }
@@ -15983,7 +15889,7 @@ sub write_header(*$$$$$$$;$)
                 push(@links,
                     '<a href="' .
                         pageName($base_name, "func$suffix") .
-                        "\"$parent title=\"Click to go to function table\">functions</a>"
+                        "\" title=\"Click to go to function table\">functions</a>"
                 );
             }
             # ..one for each direction of the callgraph which this file has
@@ -16008,7 +15914,7 @@ sub write_header(*$$$$$$$;$)
                                         callgraphLinkSort($callgraphPages, $dir,
                                                           $sort_type) :
                                         undef) .
-                            "\"$parent title=\"Click to go to the $name of the functions of this file\">$name</a>"
+                            "\" title=\"Click to go to the $name of the functions of this file\">$name</a>"
                     );
                 }
             }
@@ -16031,24 +15937,11 @@ sub write_header(*$$$$$$$;$)
 
     # Append link to test description page if available
     if (%test_description && ($type != $HDR_TESTDESC)) {
-        if ($frames &&
-            ($type == $HDR_SOURCE ||
-                $type == $HDR_FUNC ||
-                isCallgraphHeader($type))
-        ) {
-            # Need to break frameset when clicking this link
-            $test .=
-                " ( <span style=\"font-size:80%;\">" .
-                "<a href=\"$base_dir" .
-                "descriptions.$html_ext\" target=\"_parent\">" .
-                "view descriptions</a></span> )";
-        } else {
-            $test .=
-                " ( <span style=\"font-size:80%;\">" .
-                "<a href=\"$base_dir" .
-                "descriptions.$html_ext\">" .
-                "view descriptions</a></span> )";
-        }
+        $test .=
+            " ( <span style=\"font-size:80%;\">" .
+            "<a href=\"$base_dir" .
+            "descriptions.$html_ext\">" .
+            "view descriptions</a></span> )";
     }
 
     # Write header
@@ -17550,9 +17443,14 @@ sub write_source($$$$$$$$$)
     my ($srcfile, $count_data, $checkdata, $fileCovInfo,
         $funcdata, $sumbrcount, $mcdc_summary, $base_dir) = @_;
     my @result;
+    # ..and the source line number of each of those rows used as the anchor
+    # that a left click on the overpage goes to.
+    # An elided row is the gap before the next line which is shown, or the last
+    # line at the bottom of the page
+    my @rowLine;
 
-    # The @result list is only consumed to build the PNG overview / frameset,
-    # i.e. when --frames is in effect.  When frames are off (the common case)
+    # The @result list is only consumed to build the PNG overview, i.e. when
+    # --frames is in effect.  When frames are off (the common case)
     # accumulating it -- one push per source line, each string retained until
     # the whole file is rendered -- is pure time and memory overhead, so skip
     # the pushes entirely.
@@ -17640,7 +17538,10 @@ sub write_source($$$$$$$$$)
             my $c = $line_number - ($prevLine + 1);
             $l =~ s/NUM_LINES/$c/;
             $l =~ s/lines/line/ if $c == 1;
-            push(@result, $l) if $collect;
+            if ($collect) {
+                push(@result, $l);
+                push(@rowLine, $line_number);
+            }
             write_html(*HTML_HANDLE, $l . "\n");
         }
         $prevLine = $line_number;
@@ -17657,19 +17558,25 @@ sub write_source($$$$$$$$$)
                               $count_data->value($line_number), $showBranches,
                               $sumbrcount->value($line_number), $showMcdc,
                               $mcdc_summary->value($line_number), $cbdata);
-        push(@result, $rendered) if $collect;
+        if ($collect) {
+            push(@result, $rendered);
+            push(@rowLine, $line_number);
+        }
     }
     if ($prevLine != $line_number) {
         # need another blank line at the bottom...
         my $l = $empty;
         my $c = $line_number - $prevLine;
         $l =~ s/NUM_LINES/$c/;
-        push(@result, $l) if $collect;
+        if ($collect) {
+            push(@result, $l);
+            push(@rowLine, $prevLine);    # zero if no line is shown at all
+        }
         write_html(*HTML_HANDLE, $l . "\n");
     }
 
     write_source_epilog(*HTML_HANDLE);
-    return (@result);
+    return (\@result, \@rowLine);
 }
 
 sub funcview_get_label($$$$)

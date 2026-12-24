@@ -222,8 +222,15 @@ sub find_report_pages
             #   title="Click to go to file ABSPATH">NAME</a>
             if (/<td class="coverFile"><a href="([^"]+)"([^>]*)>/) {
                 my ($href, $attrs) = ($1, $2);
-                # frameset links point at the real source page
-                $href =~ s/\.gcov\.frameset\Q$htmlExt\E$/.gcov$htmlExt/;
+                # found a link to a frameset page which was written by an
+                # old 'genhtml --frames' report - but we don't support framesets
+                # any longer.
+                if ($href =~ /\.gcov\.frameset\Q$htmlExt\E$/) {
+                    lcovutil::ignorable_error($lcovutil::ERROR_USAGE,
+                        "\"$index\":$.: '$href' is a frameset page of a 'genhtml --frames' report written by an older genhtml.  Frameset reports are no longer supported - please use a previous release of html2lcov if you need this support."
+                    );
+                    next;
+                }
                 my $page = File::Spec->catfile($dir, $href);
                 next unless -f $page;
                 my $srcPath;

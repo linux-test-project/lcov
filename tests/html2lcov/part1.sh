@@ -3,7 +3,7 @@ set +x
 
 # ============================================================================
 # part1 of the html2lcov test (see setup_common.sh).
-# Covers: scenarios 1, 8, 1c, 2, 3, 14 and --help/bad option
+# Covers: scenarios 1, 8, 1c, 2, 3, 14 (incl. 14d: frameset reports) and --help/bad option
 # ============================================================================
 
 if [[ "x" == ${LCOV_HOME}x ]] ; then
@@ -200,6 +200,27 @@ $COVER $HTML2LCOV_TOOL rpt_nosave --source-directory src -o err14c \
     --ignore empty,unused,usage 2>&1 | tee err14c.log
 grep -q "no saved .info coverage data found in any" err14c.log ||
     fail "missing aggregate 'no .info in any report directory' diagnostic"
+
+# 14d. a 'genhtml --frames' report written by an older genhtml:  its directory
+#      table links to frameset pages, which html2lcov no longer reads.  Make one
+#      from 'rpt' by pointing the file links at frameset pages
+rm -rf rpt_frameset
+cp -r rpt rpt_frameset
+find rpt_frameset -name 'index*.html' | xargs sed -i -E 's/(<td class="coverFile"><a href="[^"]*)\.gcov\.html"/\1.gcov.frameset.html"/'
+grep -r -q 'class="coverFile"><a href="[^"]*\.gcov\.frameset\.html"' rpt_frameset ||
+    fail "14d: could not make a frameset report"
+$COVER $HTML2LCOV_TOOL rpt_frameset --source-directory src -o err14d \
+    --ignore empty,unused 2>&1 | tee err14d.log
+if [ 0 == ${PIPESTATUS[0]} ] ; then
+    fail "14d: expected error for a frameset report"
+fi
+grep -q "ERROR: (usage) .*frameset page of a 'genhtml --frames' report.*no longer supported - please use a previous release" err14d.log ||
+    fail "14d: missing 'frameset no longer supported' diagnostic"
+# ..and with '--ignore usage', the file is skipped with a warning
+$COVER $HTML2LCOV_TOOL rpt_frameset --source-directory src -o err14d2 \
+    --ignore empty,unused,usage,source 2>&1 | tee err14d2.log
+grep -q "WARNING: (usage) .*frameset page of a 'genhtml --frames' report" err14d2.log ||
+    fail "14d: missing ignored 'frameset no longer supported' diagnostic"
 
 #-----------------------------------------------------------------------
 # help + bad option

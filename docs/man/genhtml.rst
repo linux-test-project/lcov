@@ -884,25 +884,21 @@ for details.
    See :manpage:`lcovrc(5)` for details.
 
 ``-f``, ``--frames``
-   Use HTML frames for source code view.
+   Show a navigable, clickable overview image beside the source code view.
 
-   If enabled, a frameset is created for each source code file, providing an
-   overview of the source code as a "clickable" image. Note that this option
-   will slow down output creation noticeably because each source code character
-   has to be inspected once. Note also that the GD.pm Perl module has to be
-   installed for this option to work (it may be obtained from
-   http://www.cpan.org).
+   The image doesn't move as the source code is scrolled and the source code
+   doesn't move as the image is scrolled.
+   Clicking on the image warps the source code to the corresponding location.
+
+
+   Note that this option slows output generation substantially as each
+   source code character is inspected once.
+
+   This option requires the Perl ``GD.pm`` module to be installed.
+   It may be obtained from http://www.cpan.org.
 
    This option can also be controlled from the *genhtml_frames* entry of the
    ``lcovrc`` file.
-
-   Please note that there is a bug in firefox and in chrome, such that enabling
-   frames will disable hyperlinks from the 'directory' level summary table entry
-   to the first line in the corresponding file in the particular category -
-   *e.g.*, to the first 'MIS' line (vanilla coverage report - see the .i
-   --show-navigation option, below), to the first 'UNC' branch (differential
-   coverage report), etc. Hyperlinks from the summary table at the top of the
-   'source detail' page are not affected.
 
 ``-s``, ``--show-details``
    Generate detailed directory view.
@@ -1667,9 +1663,6 @@ for details.
 
    This feature enables developers to find and understand coverage issues more
    quickly than they might otherwise, if they had to rely on scrolling.
-
-   See the *--frames* description above for a description of a browser bug which
-   disables these hyperlinks in certain conditions.
 
    Navigation hyperlinks are always enabled in differential coverage report.
 

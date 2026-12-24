@@ -5938,7 +5938,8 @@ sub new
                 ) if exists($self->[ANCHORS]->{$anchor});
                 $self->[ANCHORS]->{$anchor} = $.;
             }
-            if ('a' eq $tag &&
+            # an '<area>' is a link from an image region - see --frames
+            if (('a' eq $tag || 'area' eq $tag) &&
                 $attrs =~ /(?<![-\w])href="([^"#]*)(?:#([^"]*))?"/) {
                 my ($file, $anchor) = ($1, $2);
                 next if $file =~ /^[a-z]+:/i;    # http:, mailto: ..
@@ -5947,8 +5948,6 @@ sub new
                       '' eq $file ? $filename : _decode($file),
                       defined($anchor) ? _decode($anchor) : undef
                      ]);
-            } elsif ('frame' eq $tag && $attrs =~ /(?<![-\w])src="([^"]+)"/) {
-                push(@{$self->[HREFS]}, [$., _decode($1), undef]);
             }
         }
     }
