@@ -1021,8 +1021,9 @@ Default is 5.
 ``genhtml_frames`` = *0 | 1*
 ----------------------------
 
-Specify whether source detail view should contain a navigation image. See the
-*\-\-frame* entry in :manpage:`genhtml(1)`.
+Specify whether the source detail view should display a navigable/clickable
+code coverage overview image on the left hand side of the page.
+See the *\-\-frames* entry in :manpage:`genhtml(1)`.
 
 ``genhtml_overview_width`` = *pixel_size*
 ------------------------------------------
@@ -1038,7 +1039,7 @@ Default is 80.
 Specify the resolution of overview navigation when generating HTML output using
 the \-\-frames option of ``genhtml``. This number specifies the maximum
 difference in lines between the position a user selected from the overview and
-the position the source code window is scrolled to.
+the position the source code view is scrolled to.
 
 Default is 4.
 

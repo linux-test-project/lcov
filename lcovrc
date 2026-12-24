@@ -150,12 +150,13 @@ genhtml_mcdc_field_width = 14
 # width of 'age' field in source code view - default is 5
 #genhtml_age_field_width = 5
 
-# Width of overview image (used by --frames option of genhtml)
+# Width of overview image (used by --frames option of genhtml:  the clickable
+# code coverage image on the left of the source detail page)
 genhtml_overview_width = 80
 
 # Resolution of overview navigation: this number specifies the maximum
 # difference in lines between the position a user selected from the overview
-# and the position the source code window is scrolled to (used by --frames
+# and the position the source code view is scrolled to (used by --frames
 # option of genhtml)
 genhtml_nav_resolution = 4
 
